@@ -1,7 +1,7 @@
 /*
  * Wrapping elements for supporting cross-platform threading functionality.
  *
- * Copyright (C) 2001-2019 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 2001-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  *
@@ -21,6 +21,14 @@
 #include <sys/time.h>
 #endif
 #include <errno.h>
+#ifndef _WXWIN_BUILD
+#include <signal.h>
+#include <unistd.h>
+#include <fcntl.h>
+#ifdef HAVE_SYS_SIGNALFD_H
+#include <sys/signalfd.h>
+#endif
+#endif
 
 /* Common mapping method for standard threading return codes */
 static int mapThreadErrorCode(int rc) {
@@ -795,5 +803,168 @@ void *WXThread_TlsGet(WXThread_TlsKey key) {
     return pthread_getspecific(key);
 #else
     return TlsGetValue(key->_key);
+#endif
+}
+
+/********** Signal handling **********/
+
+#if !defined(_WXWIN_BUILD) && !defined(HAVE_SYS_SIGNALFD_H)
+
+/* Socket pipe pair to simulate sigaction descriptor when unavailable */
+static int sigPipe[2] = { -1, -1 };
+
+/* Signal handler to write the system signal as a pipe message for read */
+static void sigPipeHandler(int sig) {
+    unsigned char sigByte = (unsigned char) sig;
+    int savedErrno = errno;
+
+    if (write(sigPipe[1], &sigByte, 1) < 0) {
+        /* If the pipe fills, something is really going wrong, so meh???? */
+    }
+    errno = savedErrno;
+}
+
+/* Close pipe on setup error, preserving error number for logging */
+static int sigPipeFail() {
+    int savedErrno = errno;
+
+    (void) close(sigPipe[0]);
+    (void) close(sigPipe[1]);
+    sigPipe[0] = sigPipe[1] = -1;
+    errno = savedErrno;
+
+    return WXTRC_SYS_ERROR;
+}
+
+#endif
+
+/**
+ * Create a pollable signal pipe for the standard WXTHREAD_SIG signals.  Must
+ * be called after DaemonStart but before child threads are created/run (to
+ * properly inherit signal masks).
+ *
+ * @param sigHandleRef Reference through which the non-blocking descriptor to
+ *                     wait on for incoming signal events.
+ * @return One of the WXTRC_* result codes, depending on outcome (errno
+ *         indicates the underlying cause of a WXTRC_SYS_ERROR).
+ */
+int WXThread_SignalInit(int *sigHandleRef) {
+#ifndef _WXWIN_BUILD
+    struct sigaction sigAction;
+#ifdef HAVE_SYS_SIGNALFD_H
+    sigset_t sigMask;
+    int rc, fd;
+
+    /* Reset the signal actions, otherwise it won't be queued for descriptor */
+    sigAction.sa_handler = SIG_DFL;
+    (void) sigemptyset(&(sigAction.sa_mask));
+    sigAction.sa_flags = 0;
+    if ((sigaction(SIGHUP, &sigAction, NULL) != 0) ||
+            (sigaction(SIGINT, &sigAction, NULL) != 0) ||
+            (sigaction(SIGTERM, &sigAction, NULL) != 0)) {
+        return WXTRC_SYS_ERROR;
+    }
+
+    /* Block the target signals for fd, subsequent threads will inherit */
+    (void) sigemptyset(&sigMask);
+    (void) sigaddset(&sigMask, SIGHUP);
+    (void) sigaddset(&sigMask, SIGINT);
+    (void) sigaddset(&sigMask, SIGTERM);
+    if ((rc = pthread_sigmask(SIG_BLOCK, &sigMask, NULL)) != 0) {
+        errno = rc;
+        return WXTRC_SYS_ERROR;
+    }
+
+    /* Create and return the non-block descriptor to the signal layer */
+    fd = signalfd(-1, &sigMask, SFD_NONBLOCK | SFD_CLOEXEC);
+    if (fd < 0) return WXTRC_SYS_ERROR;
+    *sigHandleRef = fd;
+
+    return WXTRC_OK;
+#else
+    int idx, flags;
+
+    /* Create the pipe socket pair, non-blocking and closing on exec fork */
+    if (pipe(sigPipe) < 0) return WXTRC_SYS_ERROR;
+    for (idx = 0; idx < 2; idx++) {
+        flags = fcntl(sigPipe[idx], F_GETFL);
+        if ((flags < 0) ||
+                (fcntl(sigPipe[idx], F_SETFL, flags | O_NONBLOCK) < 0) ||
+                (fcntl(sigPipe[idx], F_SETFD, FD_CLOEXEC) < 0)) {
+            return sigPipeFail();
+        }
+    }
+
+    /* Register pipe handler as signal target, with auto-restart (notify) */
+    sigAction.sa_handler = sigPipeHandler;
+    (void) sigemptyset(&(sigAction.sa_mask));
+    sigAction.sa_flags = SA_RESTART;
+    if ((sigaction(SIGHUP, &sigAction, NULL) != 0) ||
+            (sigaction(SIGINT, &sigAction, NULL) != 0) ||
+            (sigaction(SIGTERM, &sigAction, NULL) != 0)) {
+        return sigPipeFail();
+    }
+    *sigHandleRef = sigPipe[0];
+
+    return WXTRC_OK;
+#endif
+#else
+    /* One day, might figure a Windows services model for this */
+    *sigHandleRef = -1;
+
+    return WXTRC_OK;
+#endif
+}
+
+/* Translate the system signal result to the abstracted event */
+/* Could have done with a ternary but support future extensions */
+#ifndef _WXWIN_BUILD
+static int mapSignalEvent(int sig) {
+    if (sig == SIGHUP) return WXTHREAD_SIG_RELOAD;
+    return WXTHREAD_SIG_TERMINATE;
+}
+#endif
+
+/**
+ * Read the next pending signal event from the signal pipe.  Does not block.
+ *
+ * @param sigHandle The event signal pipe descriptor from prior method.
+ * @param sigEventRef Reference through which the WXTHREAD_SIG_* event code is
+ *                    returned, if a signal was pending.
+ * @return WXTRC_OK if an event was read, WXTRC_BUSY if no signal is pending
+ *         or WXTRC_SYS_ERROR if the descriptor could not be read.
+ */
+int WXThread_SignalRead(int sigHandle, int *sigEventRef) {
+#ifndef _WXWIN_BUILD
+#ifdef HAVE_SYS_SIGNALFD_H
+    struct signalfd_siginfo info;
+#else
+    unsigned char info;
+#endif
+    ssize_t rc;
+
+    /* Read loop to handle signal interrupts (or error) */
+    while (TRUE) {
+        rc = read(sigHandle, &info, sizeof(info));
+        if (rc > 0) break;
+        if (rc == 0) return WXTRC_SYS_ERROR;
+        if (errno == EINTR) continue;
+        if ((errno == EAGAIN) || (errno == EWOULDBLOCK)) return WXTRC_BUSY;
+        return WXTRC_SYS_ERROR;
+    }
+
+    /* Read value should never be incomplete but the paranoid live longer */
+    if (rc != sizeof(info)) return WXTRC_BUSY;
+
+#ifdef HAVE_SYS_SIGNALFD_H
+    *sigEventRef = mapSignalEvent((int) info.ssi_signo);
+#else
+    *sigEventRef = mapSignalEvent((int) info);
+#endif
+
+    return WXTRC_OK;
+#else
+    /* Windows doesn't have any support yet */
+    return WXTRC_BUSY;
 #endif
 }

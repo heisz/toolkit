@@ -131,6 +131,7 @@ AC_CHECK_HEADERS([sys/endian.h])
 AC_CHECK_HEADERS([byteswap.h])
 AC_CHECK_HEADERS([poll.h])
 AC_CHECK_HEADERS([sys/epoll.h])
+AC_CHECK_HEADERS([sys/signalfd.h])
 AC_CHECK_HEADERS([valgrind/valgrind.h])
 
 ####### All Done - Generate Configuration Specific Files #######

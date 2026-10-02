@@ -1,10 +1,13 @@
 /*
  * Collection of elements related to building a daemon service instance.
  *
- * Copyright (C) 1999-2024 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 1999-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
+#include "thread.h"
+#include "log.h"
+#ifndef _WXWIN_BUILD
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -13,11 +16,11 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <fcntl.h>
-#include "log.h"
 
 /* Track the process/pid file details for cleanup */
 static const char *pidTrkFileName = NULL;
 static int pidTrkFd = -1;
+#endif
 
 /**
  * Some very old code (thank you Mr. Stevens!) for altering a process into a
@@ -31,11 +34,13 @@ static int pidTrkFd = -1;
  * @param logFileName Target file (appended) for logging in daemon mode.
  * @param signalHandler Reference to a provided method to handle the INT and
  *                      HUP signals for termination and configuration reload,
- *                      respectively.
+ *                      respectively.  May be NULL, in which case signals
+ *                      should be managed through WXThread_SignalInit().
  */
-void daemonStart(const char *rootDir, const char *appName,
-                 const char *pidFileName, const char *logFileName,
-                 void (*signalHandler)(int)) {
+void WXThread_DaemonStart(const char *rootDir, const char *appName,
+                          const char *pidFileName, const char *logFileName,
+                          void (*signalHandler)(int)) {
+#ifndef _WXWIN_BUILD
     struct sigaction sigAction;
     pid_t childpid;
     char buff[64];
@@ -132,12 +137,17 @@ void daemonStart(const char *rootDir, const char *appName,
         }
     }
     /* Note: SIGBUS and SIGSEGV could also be handled, but not generic... */
+#else
+    /* Services are completely different on Windows, just enable the logging */
+    WXLog_Init(appName, logFileName);
+#endif
 }
 
 /**
  * Matching method for daemon termination, unlock and release the pid file.
  */
-void daemonStop() {
+void WXThread_DaemonStop() {
+#ifndef _WXWIN_BUILD
     if (pidTrkFd >= 0) {
         if (lockf(pidTrkFd, F_ULOCK, 0) < 0) {
             WXLog_Error("Unable to unlock pid file: %s.", strerror(errno));
@@ -149,4 +159,5 @@ void daemonStop() {
         (void) unlink(pidTrkFileName);
         pidTrkFileName = NULL;
     }
+#endif
 }

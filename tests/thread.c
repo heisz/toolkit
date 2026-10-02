@@ -1,13 +1,14 @@
 /*
  * Test methods for the platform-independent thread wrapping functions.
  *
- * Copyright (C) 2003-2024 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 2003-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
 #include "thread.h"
 #include "threadpool.h"
 #include "log.h"
+#include <signal.h>
 
 /* Two elements to handle thread testing and static initializers */
 static WXThread_Mutex globalLock = WXTHREAD_MUTEX_STATIC_INIT;
@@ -159,7 +160,7 @@ static int blip() {
  * Main testing entry point.
  */
 int main(int argc, char **argv) {
-    int idx, thrstata, thrstatb, thrstatc;
+    int idx, thrstata, thrstatb, thrstatc, sigHandle, sigEvent;
     WXThread tid, tida, tidb, tidc, btids[5];
     WXThread_TimeSpec start, end;
     WXThread_Mutex mutex;
@@ -538,6 +539,33 @@ int main(int argc, char **argv) {
     if (pool.workerCount != 0) {
         (void) fprintf(stderr, "Leftover workers after terminate? %ld\n",
                                pool.workerCount);
+        exit(1);
+    }
+
+    /* Test signal raise() feed through the signal pipe/handle */
+    WXLog_Info("Testing signal delivery");
+    if (WXThread_SignalInit(&sigHandle) != WXTRC_OK) {
+        (void) fprintf(stderr, "Failed to initialize signal handling\n");
+        exit(1);
+    }
+    if (WXThread_SignalRead(sigHandle, &sigEvent) != WXTRC_BUSY) {
+        (void) fprintf(stderr, "Unexpected signal event before raise\n");
+        exit(1);
+    }
+    (void) raise(SIGHUP);
+    if ((WXThread_SignalRead(sigHandle, &sigEvent) != WXTRC_OK) ||
+            (sigEvent != WXTHREAD_SIG_RELOAD)) {
+        (void) fprintf(stderr, "Failed to read reload (HUP) signal event\n");
+        exit(1);
+    }
+    (void) raise(SIGTERM);
+    if ((WXThread_SignalRead(sigHandle, &sigEvent) != WXTRC_OK) ||
+            (sigEvent != WXTHREAD_SIG_TERMINATE)) {
+        (void) fprintf(stderr, "Failed to read terminate signal event\n");
+        exit(1);
+    }
+    if (WXThread_SignalRead(sigHandle, &sigEvent) != WXTRC_BUSY) {
+        (void) fprintf(stderr, "Unexpected signal event after reads\n");
         exit(1);
     }
 

@@ -1,7 +1,7 @@
 /*
  * Wrapping elements for supporting cross-platform threading functionality.
  *
- * Copyright (C) 2001-2019 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 2001-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  *
@@ -335,5 +335,58 @@ int WXThread_TlsSet(WXThread_TlsKey key, void *value);
  *         set or is invalid.
  */
 void *WXThread_TlsGet(WXThread_TlsKey key);
+
+/********** Thread-related elements for daemon and signal handling **********/
+
+/**
+ * Some very old code (thank you Mr. Stevens!) for altering a process into a
+ * daemon/service.  This call has been traditionally managed by either a -d
+ * flag (on) or a -t flag (test, off).
+ *
+ * @param rootDir Root directory that the daemon process should run within.
+ * @param appName Short name of the application, for syslog support.
+ * @param pidFileName Full path to the filename to store the process identifier
+ *                    into (for signalling).
+ * @param logFileName Target file (appended) for logging in daemon mode.
+ * @param signalHandler Reference to a provided method to handle the INT and
+ *                      HUP signals for termination and configuration reload,
+ *                      respectively.  May be NULL, in which case signals
+ *                      should be managed through WXThread_SignalInit().
+ */
+void WXThread_DaemonStart(const char *rootDir, const char *appName,
+                          const char *pidFileName, const char *logFileName,
+                          void (*signalHandler)(int));
+
+/**
+ * Matching method for daemon termination, unlock and release the pid file.
+ */
+void WXThread_DaemonStop();
+
+/* Abstracted events for the common signals supported by the following */
+#define WXTHREAD_SIG_TERMINATE 1
+#define WXTHREAD_SIG_RELOAD 2
+
+/**
+ * Create a pollable signal pipe for the standard WXTHREAD_SIG signals.  Must
+ * be called after DaemonStart but before child threads are created/run (to
+ * properly inherit signal masks).
+ *
+ * @param sigHandleRef Reference through which the non-blocking descriptor to
+ *                     wait on for incoming signal events.
+ * @return One of the WXTRC_* result codes, depending on outcome (errno
+ *         indicates the underlying cause of a WXTRC_SYS_ERROR).
+ */
+int WXThread_SignalInit(int *sigHandleRef);
+
+/**
+ * Read the next pending signal event from the signal pipe.  Does not block.
+ *
+ * @param sigHandle The event signal pipe descriptor from prior method.
+ * @param sigEventRef Reference through which the WXTHREAD_SIG_* event code is
+ *                    returned, if a signal was pending.
+ * @return WXTRC_OK if an event was read, WXTRC_BUSY if no signal is pending
+ *         or WXTRC_SYS_ERROR if the descriptor could not be read.
+ */
+int WXThread_SignalRead(int sigHandle, int *sigEventRef);
 
 #endif
