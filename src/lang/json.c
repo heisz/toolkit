@@ -84,7 +84,7 @@ void WXJSONLexerInit(WXJSONLexer *lexer, const char *content) {
  */
 WXJSONToken *WXJSONLexerNext(WXJSONLexer *lexer) {
     char ch, *ptr = (char *) (lexer->content + lexer->offset), *eptr;
-    uint8_t strBufferData[1024], utf[4];
+    uint8_t strBufferData[1024], utf[4], *prv;
     unsigned int idx, uchr, ucnt;
     WXBuffer strBuffer;
 
@@ -251,6 +251,27 @@ WXJSONToken *WXJSONLexerNext(WXJSONLexer *lexer) {
                                         RETURN_ERROR(WXJSONERR_INVALID_UNICHAR);
                                     }
                                 }
+
+                                /* Merge surrogate pair on 2nd/lower half */
+                                if ((uchr >= 0xDC00) && (uchr <= 0xDFFF) &&
+                                        (strBuffer.length >= 3)) {
+                                    /* Peek at the previous for upper half */
+                                    prv = strBuffer.buffer +
+                                                strBuffer.length - 3;
+                                    if ((prv[0] == 0xED) &&
+                                            ((prv[1] & 0xF0) == 0xA0)) {
+                                        /* Pair, merge and discard prior */
+                                        uchr = 0x10000 +
+                                          ((((unsigned int) (prv[1] & 0x0F))
+                                                                        << 16) |
+                                           (((unsigned int) (prv[2] & 0x3F))
+                                                                        << 10) |
+                                           (uchr - 0xDC00));
+                                        strBuffer.length -= 3;
+                                    }
+                                    /* Else case, we are lenient and shrug */
+                                }
+
                                 if (uchr <= 0x7F) {
                                     utf[0] = (uint8_t) (uchr & 0x7F);
                                     ucnt = 1;
@@ -259,13 +280,22 @@ WXJSONToken *WXJSONLexerNext(WXJSONLexer *lexer) {
                                                  (0xC0 | ((uchr >> 6) & 0x1F));
                                     utf[1] = (uint8_t) (0x80 | (uchr & 0x3F));
                                     ucnt = 2;
-                                } else {
+                                } else if (uchr <= 0xFFFF) {
                                     utf[0] = (uint8_t)
                                                  (0xE0 | ((uchr >> 12) & 0x0F));
                                     utf[1] = (uint8_t)
                                                  (0x80 | ((uchr >> 6) & 0x3F));
                                     utf[2] = (uint8_t) (0x80 | (uchr & 0x3F));
                                     ucnt = 3;
+                                } else {
+                                    utf[0] = (uint8_t)
+                                                 (0xF0 | ((uchr >> 18) & 0x07));
+                                    utf[1] = (uint8_t)
+                                                 (0x80 | ((uchr >> 12) & 0x3F));
+                                    utf[2] = (uint8_t)
+                                                 (0x80 | ((uchr >> 6) & 0x3F));
+                                    utf[3] = (uint8_t) (0x80 | (uchr & 0x3F));
+                                    ucnt = 4;
                                 }
                                 if (WXBuffer_Append(&strBuffer, utf,
                                                     ucnt, TRUE) == NULL) {
@@ -289,7 +319,7 @@ WXJSONToken *WXJSONLexerNext(WXJSONLexer *lexer) {
                     } else if (ch == '\0') {
                         WXBuffer_Destroy(&strBuffer);
                         RETURN_ERROR(WXJSONERR_UNTERMINATED_STRING);
-                    } else if (ch < 0x20) {
+                    } else if (((unsigned char) ch) < 0x20) {
                         WXBuffer_Destroy(&strBuffer);
                         RETURN_ERROR(WXJSONERR_INVALID_CHARACTER);
                     } else {

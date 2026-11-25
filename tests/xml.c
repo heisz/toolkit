@@ -1,7 +1,7 @@
 /*
  * Test interface for the XML data processor.
  *
- * Copyright (C) 2007-2024 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 2007-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
@@ -53,7 +53,10 @@ static struct LexErrorDef {
      { "<a attr=\"yup, definitely...", "unterminated attr \"value\"" },
      { "<a\n   attr='oh wait'\n001234>", "invalid text" },
      { "<a\n   attr='oh wait'\n>&notavalue;", "Invalid character entity" },
-     { "<a\n   attr='oh wait'\n>&#12a;", "Invalid numeric character entity" }
+     { "<a\n   attr='oh wait'\n>&#12a;", "Invalid numeric character entity" },
+     { "<a>&#xD800;</a>", "Invalid numeric character entity" },
+     { "<a>&#x110000;</a>", "Invalid numeric character entity" },
+     { "<a>&#0;</a>", "Invalid numeric character entity" }
 };
 
 #define LEX_ERROR_COUNT \
@@ -194,6 +197,20 @@ int main(int argc, char **argv) {
     }
 
     (void) fprintf(stderr, "Parse error tests complete\n");
+
+    /* Non-ascii numeric character references are encoded as UTF-8 */
+    doc = WXML_Decode("<a>&#x472;&#x4E1D;&#x1F600;&#128512;&#65;</a>",
+                      FALSE, errorMsg, sizeof(errorMsg));
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Failed to parse unicode doc: %s\n", errorMsg);
+        exit(1);
+    }
+    if (strcmp(doc->content, "\xD1\xB2\xE4\xB8\x9D\xF0\x9F\x98\x80"
+                             "\xF0\x9F\x98\x80" "A") != 0) {
+        (void) fprintf(stderr, "Incorrect unicode character references\n");
+        exit(1);
+    }
+    WXML_Destroy(doc);
 
     /* And now to full parsing */
     doc = WXML_Decode(bigXML, FALSE, errorMsg, sizeof(errorMsg));
@@ -750,5 +767,5 @@ int main(int argc, char **argv) {
     /* Clean up on aisle 3! */
     WXBuffer_Destroy(&buffer);
 
-    (void) fprintf(stderr, "All tests passed\n");
+    (void) fprintf(stdout, "All tests passed\n");
 }

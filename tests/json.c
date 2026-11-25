@@ -73,6 +73,7 @@ static struct LexErrorDef {
      { "\"no end in sight", WXJSONERR_UNTERMINATED_STRING },
      { "\"bad \\u1x2y\"", WXJSONERR_INVALID_UNICHAR },
      { "\"trunc \\u123", WXJSONERR_INVALID_UNICHAR },
+     { "\"invalid \\uD83D\\uDE0", WXJSONERR_INVALID_UNICHAR },
 
      { "{ : \"value\"}", WXJSONERR_MISPLACED_COLON },
      { "{ , \"key\" : \"value\"}", WXJSONERR_MISPLACED_COMMA },
@@ -235,6 +236,26 @@ int main(int argc, char **argv) {
     TEST_TOKEN(WXJSONTK_EOF, "End of file")
     TEST_TOKEN(WXJSONTK_EOF, "End of file (two)")
 
+    WXJSONLexerDestroy(&lex);
+
+    /* Surrogate pair reduces to 4 bytes, partial relax to 3 byte */
+    WXJSONLexerInit(&lex, "[\"\\uD83D\\uDE00\", \"\\ud83d\\ude00\", "
+                          "\"\\uD83D\\uDE00\\uD83C\\uDF89x\\u4E1D\", "
+                          "\"\\uD83Dx\", \"\\uDE00\", \"\\uD83D\\u0041\"]");
+    TEST_TOKEN(WXJSONTK_ARR_START, "Surrogate array start")
+    TEST_STR_TOKEN("\xF0\x9F\x98\x80")
+    TEST_TOKEN(WXJSONTK_COMMA, "Surrogate pair comma")
+    TEST_STR_TOKEN("\xF0\x9F\x98\x80")
+    TEST_TOKEN(WXJSONTK_COMMA, "LC surrogate pair comma")
+    TEST_STR_TOKEN("\xF0\x9F\x98\x80\xF0\x9F\x8E\x89x\xE4\xB8\x9D")
+    TEST_TOKEN(WXJSONTK_COMMA, "Multiple surrogate pair comma")
+    TEST_STR_TOKEN("\xED\xA0\xBDx")
+    TEST_TOKEN(WXJSONTK_COMMA, "Stray/partial high surrogate comma")
+    TEST_STR_TOKEN("\xED\xB8\x80")
+    TEST_TOKEN(WXJSONTK_COMMA, "Stray/partial low surrogate comma")
+    TEST_STR_TOKEN("\xED\xA0\xBD" "A")
+    TEST_TOKEN(WXJSONTK_VALUE_ARR_END, "Surrogate array end")
+    TEST_TOKEN(WXJSONTK_EOF, "Surrogate end of file")
     WXJSONLexerDestroy(&lex);
 
     /* And a bunch of error cases, driven by table... */
@@ -487,11 +508,38 @@ int main(int argc, char **argv) {
     WXJSON_Destroy(value);
     WXBuffer_Empty(&buffer);
 
+    /* Full reversibility of surrogate pair encoding (lc + rc) */
+    value = WXJSON_Decode("\"-\\ud83d\\ude00-\\uDBFF\\uDFFF-\"");
+    if ((WXJSON_Encode(&buffer, value, FALSE) == NULL) ||
+            (strcmp((char *) buffer.buffer,
+                    "\"-\\uD83D\\uDE00-\\uDBFF\\uDFFF-\"") != 0)) {
+        (void) fprintf(stderr, "Incorrect dec/enc of surrogate str value\n");
+        exit(1);
+    }
+    WXJSON_Destroy(value);
+    WXBuffer_Empty(&buffer);
+
     value = WXJSON_Decode("\"-\\u0007-\\u0154-\\u7562\"");
     if ((WXJSON_Encode(&buffer, value, FALSE) == NULL) ||
             (strcmp((char *) buffer.buffer,
                     "\"-\\u0007-\\u0154-\\u7562\"") != 0)) {
         (void) fprintf(stderr, "Incorrect dec/enc of str value 2");
+        exit(1);
+    }
+    WXJSON_Destroy(value);
+    WXBuffer_Empty(&buffer);
+
+    /* Raw UTF-8 content is accepted and escaped on output */
+    value = WXJSON_Decode("\"-\xC5\x94-\xF0\x9F\x98\x80\"");
+    if ((value == NULL) || (value->type != WXJSONVALUE_STRING) ||
+            (strcmp(value->value.sval, "-\xC5\x94-\xF0\x9F\x98\x80") != 0)) {
+        (void) fprintf(stderr, "Incorrect decode of raw UTF-8 str value\n");
+        exit(1);
+    }
+    if ((WXJSON_Encode(&buffer, value, FALSE) == NULL) ||
+            (strcmp((char *) buffer.buffer,
+                    "\"-\\u0154-\\uD83D\\uDE00\"") != 0)) {
+        (void) fprintf(stderr, "Incorrect encode of raw UTF-8 str value\n");
         exit(1);
     }
     WXJSON_Destroy(value);
@@ -525,4 +573,6 @@ int main(int argc, char **argv) {
     WXJSON_Destroy(value);
 
     WXBuffer_Destroy(&buffer);
+
+    (void) fprintf(stdout, "All tests passed\n");
 }

@@ -1,7 +1,7 @@
 /*
  * Method implementations for parsing, representing and generating XML data.
  *
- * Copyright (C) 1997-2020 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 1997-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
@@ -237,7 +237,8 @@ static WXMLTokenType _allocTextToken(WXMLLexer *lexer, WXMLTokenType type,
                                      char *ptr, int len, int condense,
                                      char *errorMsg, int errorMsgLen) {
     char *str, *enc, *eptr;
-    int l, ch;
+    long ch;
+    int l;
 
     /* Clone from source */
     lexer->lastToken.val = WXCalloc(len + 1);
@@ -277,7 +278,10 @@ static WXMLTokenType _allocTextToken(WXMLLexer *lexer, WXMLTokenType type,
                     } else {
                         ch = strtol(enc, &eptr, 10);
                     }
-                    if (*eptr != ';') {
+
+                    /* Surrogates are not acceptable as XML entities */
+                    if ((*eptr != ';') || (ch <= 0) || (ch > 0x10FFFF) ||
+                            ((ch >= 0xD800) && (ch <= 0xDFFF))) {
                         (void) snprintf(errorMsg, errorMsgLen,
                                        "Invalid numeric character entity ref"
                                        "erence (line %d)", lexer->lineNumber);
@@ -285,8 +289,23 @@ static WXMLTokenType _allocTextToken(WXMLLexer *lexer, WXMLTokenType type,
                         lexer->lastToken.val = NULL;
                         return (lexer->lastToken.type = WXMLTK_ERROR);
                     }
-                    /* TODO - this does not support full Unicode properly! */
-                    *(str++) = (ch & 0xFF);
+
+                    /* UTF-8 is always shorter than entity, so overlay safe */
+                    if (ch <= 0x7F) {
+                        *(str++) = (char) ch;
+                    } else if (ch <= 0x7FF) {
+                        *(str++) = (char) (0xC0 | ((ch >> 6) & 0x1F));
+                        *(str++) = (char) (0x80 | (ch & 0x3F));
+                    } else if (ch <= 0xFFFF) {
+                        *(str++) = (char) (0xE0 | ((ch >> 12) & 0x0F));
+                        *(str++) = (char) (0x80 | ((ch >> 6) & 0x3F));
+                        *(str++) = (char) (0x80 | (ch & 0x3F));
+                    } else {
+                        *(str++) = (char) (0xF0 | ((ch >> 18) & 0x07));
+                        *(str++) = (char) (0x80 | ((ch >> 12) & 0x3F));
+                        *(str++) = (char) (0x80 | ((ch >> 6) & 0x3F));
+                        *(str++) = (char) (0x80 | (ch & 0x3F));
+                    }
                     (void) memmove(str, eptr + 1, l - (eptr - enc) - 1);
                 } else {
                     (void) snprintf(errorMsg, errorMsgLen,

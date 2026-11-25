@@ -55,7 +55,8 @@ uint8_t *WXJSON_EscapeString(WXBuffer *buffer, char *str, int len) {
             if ((l = (str - blk) - 1) > 0) {
                 if (WXBuffer_Append(buffer, blk, l, TRUE) == NULL) return NULL;
             }
-            if ((len < 1) || ((*str & 0xC0) != 0x80)) {
+            /* Wonky/stray continuation bytes are invalid */
+            if ((ch < 0xC0) || (len < 1) || ((*str & 0xC0) != 0x80)) {
                 (void) strcpy(escBuff, "\\u001A");
             } else {
                 if ((ch & 0xE0) == 0xE0) {
@@ -63,19 +64,32 @@ uint8_t *WXJSON_EscapeString(WXBuffer *buffer, char *str, int len) {
                         (void) strcpy(escBuff, "\\u001A");
                     } else {
                         if ((ch & 0xF0) == 0xF0) {
-                            /* TODO - support extended (non-BMP) Unicode */
-                            (void) strcpy(escBuff, "\\u001A");
+                            /* Four-byte blk, encode as surrogate pair */
+                            if ((len < 3) || ((*(str + 2) & 0xC0) != 0x80)) {
+                                (void) strcpy(escBuff, "\\u001A");
+                            } else {
+                                uniChar = (((uint32_t) ch) & 0x07) << 18;
+                                uniChar |= (((uint32_t) *(str++)) & 0x3F) << 12;
+                                uniChar |= (((uint32_t) *(str++)) & 0x3F) << 6;
+                                uniChar |= *(str++) & 0x3F;
+                                if ((ch > 0xF4) || (uniChar < 0x10000) ||
+                                        (uniChar > 0x10FFFF)) {
+                                    /* Overlong or not in valid range */
+                                    (void) strcpy(escBuff, "\\u001A");
+                                } else {
+                                    uniChar -= 0x10000;
+                                    (void) sprintf(escBuff, "\\u%04X\\u%04X",
+                                                   0xD800 | (uniChar >> 10),
+                                                   0xDC00 | (uniChar & 0x3FF));
+                                }
+                                len -= 3;
+                            }
                         } else {
                             /* Three-byte blk */
                             uniChar = (((uint32_t) ch) & 0x0F) << 12;
                             uniChar |= (((uint32_t) *(str++)) & 0x3F) << 6;
                             uniChar |= *(str++) & 0x3F;
-                            if (uniChar > 0xFFFF) {
-                                /* TODO - support extended (non-BMP) Unicode */
-                                (void) strcpy(escBuff, "\\u001A");
-                            } else {
-                                (void) sprintf(escBuff, "\\u%04X", uniChar);
-                            }
+                            (void) sprintf(escBuff, "\\u%04X", uniChar);
                             len -= 2;
                         }
                     }
@@ -87,7 +101,8 @@ uint8_t *WXJSON_EscapeString(WXBuffer *buffer, char *str, int len) {
                     len--;
                 }
             }
-            if (WXBuffer_Append(buffer, escBuff, 6, TRUE) == NULL) return NULL;
+            if (WXBuffer_Append(buffer, escBuff, strlen(escBuff),
+                                TRUE) == NULL) return NULL;
             blk = str;
         } else if ((ch == '"') || (ch == '\\') || (ch == '/')) {
             if ((l = (str - blk) - 1) > 0) {

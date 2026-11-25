@@ -44,6 +44,44 @@ int main(int argc, char **argv) {
         exit(1);
     }
 
+    /* Non-BMP characters are encoded as surrogate pairs */
+    buffer.length = 0;
+    if ((WXJSON_EscapeString(&buffer, "a\xF0\x9F\x98\x80" "b", -1) == NULL) ||
+            (buffer.length != 14) ||
+            (strncmp((char *) buffer.buffer,
+                      "a\\uD83D\\uDE00b", 14) != 0)) {
+        (void) fprintf(stderr, "Incorrect JSON encoding of surrogates\n");
+        exit(1);
+    }
+    buffer.length = 0;
+    if ((WXJSON_EscapeString(&buffer, "\xF0\x90\x80\x80\xF4\x8F\xBF\xBF",
+                             -1) == NULL) ||
+            (buffer.length != 24) ||
+            (strncmp((char *) buffer.buffer,
+                      "\\uD800\\uDC00\\uDBFF\\uDFFF", 24) != 0)) {
+        (void) fprintf(stderr, "Incorrect JSON encoding of surrogate limits\n");
+        exit(1);
+    }
+
+    /* Various invalid UTF-8 forms (e.g. overlong) show unknown character */
+    buffer.length = 0;
+    if ((WXJSON_EscapeString(&buffer, "\xF0\x9F\x98", -1) == NULL) ||
+            (buffer.length != 18) ||
+            (strncmp((char *) buffer.buffer,
+                      "\\u001A\\u001A\\u001A", 18) != 0)) {
+        (void) fprintf(stderr, "Incorrect JSON encoding of truncated utf\n");
+        exit(1);
+    }
+    buffer.length = 0;
+    if ((WXJSON_EscapeString(&buffer, "\xF4\x90\x80\x80-\xF0\x80\x80\x80",
+                             -1) == NULL) ||
+            (buffer.length != 13) ||
+            (strncmp((char *) buffer.buffer,
+                      "\\u001A-\\u001A", 13) != 0)) {
+        (void) fprintf(stderr, "Incorrect JSON encoding of invalid utf\n");
+        exit(1);
+    }
+
     /* XML */
     buffer.length = 0;
     if ((WXML_EscapeAttribute(&buffer, "a<b&c>d'e\"f", -1, FALSE) == NULL) ||
