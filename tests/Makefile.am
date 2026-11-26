@@ -8,9 +8,9 @@
 
 # Just a bunch of test programs
 bin_PROGRAMS = array buffer db dbsched encoding fcgi hash json network \
-               scheduler schedtest thread xml
+               scheduler schedtest thread tls xml
 
-TESTS = array buffer encoding hash json thread xml schedtest
+TESTS = array buffer encoding hash json thread tls xml schedtest
 
 # Lots of test cases
 array_SOURCES = array.c
@@ -93,6 +93,13 @@ thread_LDADD = $(top_builddir)/src/utility/threadpool.lo \
                $(top_builddir)/src/utility/mem.lo \
                -ldl -lm
 thread_LDFLAGS = -lpthread -static
+
+tls_SOURCES = tls.c
+tls_LDADD = $(top_builddir)/src/network/tls.lo \
+            $(top_builddir)/src/network/socket.lo \
+            $(top_builddir)/src/utility/mem.lo \
+            -lssl -lcrypto -ldl -lm
+tls_LDFLAGS = -lpthread -static
 
 db_SOURCES = db.c
 db_LDADD = $(top_builddir)/src/db/dbxf.lo \
