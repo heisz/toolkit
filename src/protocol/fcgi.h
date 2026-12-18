@@ -1,7 +1,7 @@
 /*
  * Structures and methods for managing FastCGI (FCGI) protocol transport.
  *
- * Copyright (C) 2007-2023 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 2007-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
@@ -131,12 +131,19 @@ typedef struct WXFCGI_NameValuePair {
 } WXFCGI_NameValuePair;
 
 /* Not in the spec but track for processing */
+#define WXFCGI_PHASE_IDLE        0
 #define WXFCGI_PHASE_BEGIN       1
 #define WXFCGI_PHASE_PARAMS      2
 #define WXFCGI_PHASE_PARAMS_DONE 3
 #define WXFCGI_PHASE_STDIN       4
 #define WXFCGI_PHASE_REQ_DONE    5
 #define WXFCGI_PHASE_RESP_DONE   6
+
+/* Maximum supported length of the request parameter block (1M) */
+#define WXFCGI_MAX_PARAMS_LEN (1024 * 1024)
+
+/* Default limit for inbound request content for connection (16M) */
+#define WXFCGI_DEFAULT_MAX_STDIN_LEN (16 * 1024 * 1024)
 
 /* Container for the data associated to a standard request */
 typedef struct {
@@ -155,6 +162,7 @@ typedef struct {
 
     /* Header area for inbound record reads */
     WXFCGI_Header header;
+    int32_t headerOffset;
     int32_t recordLength;
 
     /* Protocol defines an upper limit on record size */
@@ -168,6 +176,9 @@ typedef struct {
      *       multiplexing either.  So there is only one request, ever.
      */
     WXFCGI_Request request;
+
+    /* Connection limit for the maximum stdin content accepted for request */
+    uint32_t maxStdinLen;
 
     /* Outbound content queueing */
     uint8_t *outBuffer;

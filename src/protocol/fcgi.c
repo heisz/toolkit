@@ -1,7 +1,7 @@
 /*
  * Methods for managing FCGI protocol transport.
  *
- * Copyright (C) 2007-2024 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 2007-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
@@ -25,11 +25,16 @@ WXFCGI_Connection *WXFCGI_Allocate(WXSocket sockConn) {
     if (conn == NULL) return NULL;
 
     conn->sockConn = sockConn;
+    conn->headerOffset = 0;
     conn->recordLength = 0;
+    conn->recordOffset = 0;
     conn->request.requestId = WXFCGI_NULL_REQUEST_ID;
+    conn->request.flags = 0;
+    conn->request.phase = WXFCGI_PHASE_IDLE;
     conn->request.params = NULL;
     conn->request.stdin = NULL;
     conn->request.stdinLen = 0;
+    conn->maxStdinLen = WXFCGI_DEFAULT_MAX_STDIN_LEN;
 
     /* Always assume some responses */
     conn->outBuffer = (uint8_t *) WXMalloc(conn->outAllocLen = 1024);
@@ -64,21 +69,22 @@ static void flushNVP(WXFCGI_NameValuePair *pair) {
  */
 int WXFCGI_Read(WXFCGI_Connection *conn) {
     WXFCGI_NameValuePair *param;
-    WXFCGI_Request *request;
     int32_t nameLen, valLen;
+    uint8_t *ptr, *tmp;
     uint16_t requestId;
-    uint8_t *ptr;
+    uint64_t pendLen;
     int rc, len;
 
-    /* Complete the header if needed */
-    if (conn->recordLength <= 0) {
+    /* Complete the header if needed, note that record has len + pad */
+    if (conn->headerOffset < (int32_t) sizeof(WXFCGI_Header)) {
         rc = WXSocket_Recv(conn->sockConn,
-                           ((uint8_t *) &(conn->header)) - conn->recordLength,
-                           sizeof(WXFCGI_Header) + conn->recordLength, 0);
+                           ((uint8_t *) &(conn->header)) + conn->headerOffset,
+                           sizeof(WXFCGI_Header) - conn->headerOffset, 0);
         if (rc < 0) return rc;
-        conn->recordLength -= rc;
-        if (conn->recordLength > - (int32_t) sizeof(WXFCGI_Header))
+        conn->headerOffset += rc;
+        if (conn->headerOffset < (int32_t) sizeof(WXFCGI_Header))
                                               return WXNRC_READ_REQUIRED;
+        if (conn->header.version != WXFCGI_VERSION_1) return WXNRC_DATA_ERROR;
         conn->recordLength = (((uint32_t) conn->header.contentLengthB1) << 8) |
                                                  conn->header.contentLengthB0;
         conn->recordOffset = 0;
@@ -112,9 +118,23 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
     /* Process appropriately, easier without multiplexing */
     requestId = (((uint16_t) conn->header.requestIdB1) << 8) |
                                              conn->header.requestIdB0;
+    pendLen = (uint64_t) conn->request.stdinLen + conn->recordLength;
     if ((requestId != conn->request.requestId) ||
             (conn->request.phase == WXFCGI_PHASE_RESP_DONE)) {
         if (conn->header.type != WXFCGI_BEGIN_REQUEST) {
+            return WXNRC_DATA_ERROR;
+        }
+
+        /* As commented, multiplexing is not supported in this implementation */
+        if ((conn->request.phase != WXFCGI_PHASE_IDLE) &&
+                (conn->request.phase != WXFCGI_PHASE_RESP_DONE)) {
+            return WXNRC_DATA_ERROR;
+        }
+
+        /* Rejecting management requests, require full begin structure */
+        if ((requestId == WXFCGI_NULL_REQUEST_ID) ||
+                (conn->recordLength <
+                         (int32_t) sizeof(WXFCGI_BeginRequestBody))) {
             return WXNRC_DATA_ERROR;
         }
         conn->request.requestId = requestId;
@@ -147,6 +167,7 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
                               ((int32_t) *(ptr + 3));
                     ptr += 4; len -= 4;
                 }
+                if (len <= 0) break;
                 if ((*ptr & 0x80) == 0) {
                     valLen = *(ptr++);
                     len--;
@@ -158,7 +179,8 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
                              ((int32_t) *(ptr + 3));
                     ptr += 4; len -= 4;
                 }
-                if ((nameLen + valLen) > len) break;
+                /* Watch for overflow of combination */
+                if ((nameLen > len) || (valLen > (len - nameLen))) break;
 
                 param = (WXFCGI_NameValuePair *)
                                 WXCalloc(sizeof(WXFCGI_NameValuePair));
@@ -184,7 +206,8 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
                 param->next = conn->request.params;
                 conn->request.params = param;
 
-                ptr += nameLen + valLen; len -= nameLen + valLen;
+                ptr += nameLen + valLen;
+                len -= nameLen + valLen;
             }
             conn->request.phase = WXFCGI_PHASE_PARAMS_DONE;
 
@@ -192,6 +215,9 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
             conn->request.stdin = NULL;
             conn->request.stdinLen = 0;
         } else {
+            if (pendLen > WXFCGI_MAX_PARAMS_LEN) {
+                return WXNRC_DATA_ERROR;
+            }
             if (conn->request.stdin == NULL) {
                 conn->request.stdin =
                               (uint8_t *) WXMalloc(conn->recordLength + 1);
@@ -200,14 +226,11 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
                               conn->recordLength);
                 conn->request.stdinLen = conn->recordLength;
             } else {
-                conn->request.stdin =
-                    (uint8_t *) WXRealloc(conn->request.stdin,
-                                          conn->request.stdinLen +
-                                                      conn->recordLength + 1);
-                if (conn->request.stdin == NULL) return WXNRC_MEM_ERROR;
-                (void) memcpy(conn->request.stdin,
-                              conn->recordBuffer + conn->request.stdinLen,
-                              conn->recordLength);
+                tmp = (uint8_t *) WXRealloc(conn->request.stdin, pendLen + 1);
+                if (tmp == NULL) return WXNRC_MEM_ERROR;
+                conn->request.stdin = tmp;
+                (void) memcpy(conn->request.stdin + conn->request.stdinLen,
+                              conn->recordBuffer, conn->recordLength);
                 conn->request.stdinLen += conn->recordLength;
             }
 
@@ -224,6 +247,9 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
         if (conn->recordLength == 0) {
             conn->request.phase = WXFCGI_PHASE_REQ_DONE;
         } else {
+            if (pendLen > conn->maxStdinLen) {
+                return WXNRC_DATA_ERROR;
+            }
             if (conn->request.stdin == NULL) {
                 conn->request.stdin =
                               (uint8_t *) WXMalloc(conn->recordLength + 1);
@@ -232,14 +258,11 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
                               conn->recordLength);
                 conn->request.stdinLen = conn->recordLength;
             } else {
-                conn->request.stdin =
-                    (uint8_t *) WXRealloc(conn->request.stdin,
-                                          conn->request.stdinLen +
-                                                      conn->recordLength + 1);
-                if (conn->request.stdin == NULL) return WXNRC_MEM_ERROR;
-                (void) memcpy(conn->request.stdin,
-                              conn->recordBuffer + conn->request.stdinLen,
-                              conn->recordLength);
+                tmp = (uint8_t *) WXRealloc(conn->request.stdin, pendLen + 1);
+                if (tmp == NULL) return WXNRC_MEM_ERROR;
+                conn->request.stdin = tmp;
+                (void) memcpy(conn->request.stdin + conn->request.stdinLen,
+                              conn->recordBuffer, conn->recordLength);
                 conn->request.stdinLen += conn->recordLength;
             }
 
@@ -249,6 +272,7 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
         }
     }
 
+    conn->headerOffset = 0;
     conn->recordLength = 0;
     conn->recordOffset = 0;
     return (conn->request.phase == WXFCGI_PHASE_REQ_DONE) ?
@@ -258,13 +282,15 @@ int WXFCGI_Read(WXFCGI_Connection *conn) {
 /* Common method to append to the outbound connection buffer */
 static int appendOutput(WXFCGI_Connection *conn, void *data, uint32_t len) {
     uint32_t newLen;
+    uint8_t *tmp;
 
     /* Might need a bit more buffer */
     if ((conn->outLen + len) > conn->outAllocLen - 8) {
         /* Leave a little extra for padding and the end stream/request bits */
         newLen = conn->outLen + len + 32;
-        conn->outBuffer = (uint8_t *) WXRealloc(conn->outBuffer, newLen);
-        if (conn->outBuffer == NULL) return FALSE;
+        tmp = (uint8_t *) WXRealloc(conn->outBuffer, newLen);
+        if (tmp == NULL) return FALSE;
+        conn->outBuffer = tmp;
         conn->outAllocLen = newLen;
     }
 
@@ -301,6 +327,7 @@ static void dumpRespHeader(WXFCGI_Header *header) {
  */
 int WXFCGI_WriteResponse(WXFCGI_Connection *conn, uint16_t requestId,
                          int isStdout, uint8_t *response, int32_t length) {
+    static uint8_t padBytes[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     WXFCGI_Header header;
     uint16_t wlen;
     int pad;
@@ -315,8 +342,7 @@ int WXFCGI_WriteResponse(WXFCGI_Connection *conn, uint16_t requestId,
     /* Might be distributed over multiple fragments */
     if (length < 0) length = strlen((char *) response);
     while (length > 0) {
-        wlen = length;
-        if (wlen > 65528) wlen = 65528;
+        wlen = (length > 65528) ? 65528 : length;
 
         header.contentLengthB1 = wlen >> 8;
         header.contentLengthB0 = wlen & 0xFF;
@@ -331,8 +357,7 @@ int WXFCGI_WriteResponse(WXFCGI_Connection *conn, uint16_t requestId,
                           sizeof(header))) return WXNRC_MEM_ERROR;
         if (!appendOutput(conn, response, wlen)) return WXNRC_MEM_ERROR;
         if (pad != 0) {
-            (void) memset(conn->outBuffer + conn->outLen, 0, pad);
-            conn->outLen += pad;
+            if (!appendOutput(conn, padBytes, pad)) return WXNRC_MEM_ERROR;
         }
 
         response += wlen;
@@ -344,8 +369,7 @@ int WXFCGI_WriteResponse(WXFCGI_Connection *conn, uint16_t requestId,
 #ifdef FCGI_DEBUG
     dumpRespHeader(&header);
 #endif
-    (void) memcpy(conn->outBuffer + conn->outLen, &header, sizeof(header));
-    conn->outLen += sizeof(header);
+    if (!appendOutput(conn, &header, sizeof(header))) return WXNRC_MEM_ERROR;
 
     /* Used to write but always ends with end request */
     return WXNRC_OK;
