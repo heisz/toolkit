@@ -85,6 +85,54 @@ static struct ParseErrorDef {
 #define PARSE_ERROR_COUNT \
                (int) (sizeof(parserErrorConds) / sizeof(struct ParseErrorDef))
 
+/* Combined deep content generator and failure test */
+static void testDepth(char *open, char *leaf, char *close, int cnt,
+                      int expectFail) {
+    int idx, olen = strlen(open), llen = strlen(leaf), clen = strlen(close);
+    char *doc, *ptr, errorMsg[1024];
+    WXMLElement *root;
+
+    /* Build out the specified depth of content */
+    doc = (char *) WXMalloc(cnt * (olen + clen) + llen + 1);
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Memory failure in depth test\n");
+        exit(1);
+    }
+    ptr = doc;
+    for (idx = 0; idx < cnt; idx++) {
+        (void) memcpy(ptr, open, olen);
+        ptr += olen;
+    }
+    (void) memcpy(ptr, leaf, llen);
+    ptr += llen;
+    for (idx = 0; idx < cnt; idx++) {
+        (void) memcpy(ptr, close, clen);
+        ptr += clen;
+    }
+    *ptr = '\0';
+
+    /* Kaboom, or not, depending on conditions */
+    root = WXML_Decode(doc, TRUE, errorMsg, sizeof(errorMsg));
+    if (!expectFail) {
+        if (root == NULL) {
+            (void) fprintf(stderr, "Unexpected depth error for %d x '%s': "
+                                   "%s\n", cnt, open, errorMsg);
+            exit(1);
+        }
+        WXML_Destroy(root);
+    } else {
+        if ((root != NULL) ||
+                (strstr(errorMsg, "maximum element nesting depth") == NULL)) {
+            (void) fprintf(stderr, "Incorrect depth result for %d x '%s': "
+                                   "%s\n", cnt, open, errorMsg);
+            exit(1);
+        }
+        (void) fprintf(stderr, "Expected depth error: %s\n", errorMsg);
+    }
+
+    WXFree(doc);
+}
+
 /**
  * Main testing entry point.  Lots of parsing is about to follow...
  */
@@ -197,6 +245,22 @@ int main(int argc, char **argv) {
     }
 
     (void) fprintf(stderr, "Parse error tests complete\n");
+
+    /* Test nesting limits */
+    testDepth("<a>", "text", "</a>", 256, TRUE);
+    testDepth("<a>", "<b/>", "</a>", 254, FALSE);
+    testDepth("<a>", "<b/>", "</a>", 255, TRUE);
+    testDepth("<a x='1'>", "", "", 1000, TRUE);
+    WXML_MaxParseDepth = 2;
+    testDepth("<a>", "", "</a>", 2, FALSE);
+    testDepth("<a>", "", "</a>", 3, TRUE);
+    WXML_MaxParseDepth = 255;
+    WXML_LocalMaxParseDepth = 3;
+    testDepth("<a>", "", "</a>", 3, FALSE);
+    testDepth("<a>", "", "</a>", 4, TRUE);
+    WXML_LocalMaxParseDepth = 0;
+
+    (void) fprintf(stderr, "Depth limit tests complete\n");
 
     /* Non-ascii numeric character references are encoded as UTF-8 */
     doc = WXML_Decode("<a>&#x472;&#x4E1D;&#x1F600;&#128512;&#65;</a>",

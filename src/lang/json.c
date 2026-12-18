@@ -10,6 +10,10 @@
 #include "encoding.h"
 #include "mem.h"
 
+/* Arbitrary default for parsing limit, can modify from process */
+int WXJSON_MaxParseDepth = 255;
+__thread int WXJSON_LocalMaxParseDepth = 0;
+
 /**
  * For debugging/logging, get the textual representation of the parsing error
  * code (not localized).
@@ -36,9 +40,10 @@ const char *WXJSON_GetErrorStr(WXJSONErrorCode errorCode) {
         "Syntax error: missing object property name",
         "Syntax error: missing object property/value colon separator",
         "Syntax error: bad object continuation, expecting ',' or '}'",
+        "Maximum nesting depth of objects/arrays exceeded"
     };
 
-    if ((errorCode < 0) || (errorCode > WXJSONERR_OBJECT_CONTINUE)) {
+    if ((errorCode < 0) || (errorCode > WXJSONERR_MAX_DEPTH_EXCEEDED)) {
         return "Invalid/unknown parsing error code";
     }
     return errStr[errorCode];
@@ -441,11 +446,13 @@ static void _WXJSON_Destroy(WXJSONValue *value, int freeStructure) {
 
 /*
  * Parse a single data value at the next lexer point.  Recurses for objects and
- * arrays.  Returns 0 (WXJSONERR_NONE_OK) if successful, error code otherwise.
+ * arrays, limited by depth.  Returns 0 (WXJSONERR_NONE_OK) if successful,
+ * error code otherwise.
  */
 static WXJSONErrorCode WXJSON_ParseValue(WXJSONLexer *lexer,
                                          WXJSONValue *value,
-                                         int allowArrayClosure) {
+                                         int allowArrayClosure, int depth,
+                                         int maxDepth) {
     WXJSONValue inner, *propVal, *dupVal;
     char *propName = NULL, *dupName;
     WXJSONToken *token;
@@ -490,6 +497,9 @@ static WXJSONErrorCode WXJSON_ParseValue(WXJSONLexer *lexer,
 
         case WXJSONTK_OBJ_START:
             /* Recursive iteration over object content */
+            if (depth >= maxDepth) {
+                return WXJSONERR_MAX_DEPTH_EXCEEDED;
+            }
             value->type = WXJSONVALUE_OBJECT;
             (void) WXHash_InitTable(&(value->value.oval), 0);
             while (lexer->lastToken.type != WXJSONTK_EOF) {
@@ -527,7 +537,8 @@ static WXJSONErrorCode WXJSON_ParseValue(WXJSONLexer *lexer,
                     _WXJSON_Destroy(value, FALSE);
                     return WXJSONERR_ALLOC_FAILURE;
                 }
-                rc = WXJSON_ParseValue(lexer, propVal, FALSE);
+                rc = WXJSON_ParseValue(lexer, propVal, FALSE, depth + 1,
+                                       maxDepth);
                 if (rc != WXJSONERR_NONE_OK) {
                     WXFree(propName);
                     WXFree(propVal);
@@ -565,11 +576,15 @@ static WXJSONErrorCode WXJSON_ParseValue(WXJSONLexer *lexer,
 
         case WXJSONTK_ARR_START:
             /* Recursive iteration over array content */
+            if (depth >= maxDepth) {
+                return WXJSONERR_MAX_DEPTH_EXCEEDED;
+            }
             value->type = WXJSONVALUE_ARRAY;
             (void) WXArray_Init(&(value->value.aval), WXJSONValue, 0);
             while (lexer->lastToken.type != WXJSONTK_EOF) {
                 /* Value must be first, get it and add to array */
-                rc = WXJSON_ParseValue(lexer, &inner, TRUE);
+                rc = WXJSON_ParseValue(lexer, &inner, TRUE, depth + 1,
+                                       maxDepth);
                 if (rc != WXJSONERR_NONE_OK) {
                     _WXJSON_Destroy(value, FALSE);
                     return rc;
@@ -626,7 +641,14 @@ WXJSONValue *WXJSON_Decode(const char *content) {
     WXJSONValue *retval = NULL;
     WXJSONToken *token;
     WXJSONLexer lexer;
-    int rc;
+    int rc, maxDepth;
+
+    /* If set, local limit can only restrict global */
+    maxDepth = WXJSON_MaxParseDepth;
+    if ((WXJSON_LocalMaxParseDepth > 0) &&
+            (WXJSON_LocalMaxParseDepth < maxDepth)) {
+        maxDepth = WXJSON_LocalMaxParseDepth;
+    }
 
     /* Prepare for parsing and return */
     retval = (WXJSONValue *) WXMalloc(sizeof(WXJSONValue));
@@ -634,7 +656,7 @@ WXJSONValue *WXJSON_Decode(const char *content) {
     WXJSONLexerInit(&lexer, content);
 
     /* And away we go! */
-    rc = WXJSON_ParseValue(&lexer, retval, FALSE);
+    rc = WXJSON_ParseValue(&lexer, retval, FALSE, 0, maxDepth);
     if (rc != WXJSONERR_NONE_OK) {
         retval->type = WXJSONVALUE_ERROR;
         retval->value.error.errorCode = rc;

@@ -100,6 +100,61 @@ static struct ParseErrorDef {
 #define PARSE_ERROR_COUNT \
                (int) (sizeof(parserErrorConds) / sizeof(struct ParseErrorDef))
 
+/* Just like XML, combined deep content generator and failure test */
+static void testDepth(char *open, char *leaf, char *close, int cnt,
+                      WXJSONErrorCode exp) {
+    int idx, olen = strlen(open), llen = strlen(leaf), clen = strlen(close);
+    WXJSONValue *value;
+    char *doc, *ptr;
+
+    /* Build out the specified depth of content */
+    doc = (char *) WXMalloc(cnt * (olen + clen) + llen + 1);
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Memory failure in depth test\n");
+        exit(1);
+    }
+    ptr = doc;
+    for (idx = 0; idx < cnt; idx++) {
+        (void) memcpy(ptr, open, olen);
+        ptr += olen;
+    }
+    (void) memcpy(ptr, leaf, llen);
+    ptr += llen;
+    for (idx = 0; idx < cnt; idx++) {
+        (void) memcpy(ptr, close, clen);
+        ptr += clen;
+    }
+    *ptr = '\0';
+
+    /* Kaboom, or not, depending on conditions */
+    value = WXJSON_Decode(doc);
+    if (value == NULL) {
+        (void) fprintf(stderr, "Memory failure in depth decode\n");
+        exit(1);
+    }
+    if (exp == WXJSONERR_NONE_OK) {
+        if (value->type == WXJSONVALUE_ERROR) {
+            (void) fprintf(stderr, "Unexpected depth error for %d x '%s': "
+                                   "%s\n", cnt, open,
+                           WXJSON_GetErrorStr(value->value.error.errorCode));
+            exit(1);
+        }
+    } else {
+        if ((value->type != WXJSONVALUE_ERROR) ||
+                (value->value.error.errorCode != exp)) {
+            (void) fprintf(stderr, "Incorrect depth result for %d x '%s': "
+                                   "%d (%d not %d)\n", cnt, open,
+                           value->type, value->value.error.errorCode, exp);
+            exit(1);
+        }
+        (void) fprintf(stderr, "Expected error: %s\n",
+                       WXJSON_GetErrorStr(value->value.error.errorCode));
+    }
+
+    WXJSON_Destroy(value);
+    WXFree(doc);
+}
+
 /**
  * Main testing entry point.  Lots of parsing is about to follow...
  */
@@ -311,6 +366,28 @@ int main(int argc, char **argv) {
     }
 
     (void) fprintf(stderr, "Parse error tests complete\n");
+
+    /* Test nesting limits */
+    testDepth("[", "1", "]", 255, WXJSONERR_NONE_OK);
+    testDepth("[", "1", "]", 256, WXJSONERR_MAX_DEPTH_EXCEEDED);
+    testDepth("[", "", "]", 255, WXJSONERR_NONE_OK);
+    testDepth("[", "[]", "]", 255, WXJSONERR_MAX_DEPTH_EXCEEDED);
+    testDepth("{\"a\":", "1", "}", 255, WXJSONERR_NONE_OK);
+    testDepth("{\"a\":", "{}", "}", 255, WXJSONERR_MAX_DEPTH_EXCEEDED);
+    testDepth("{\"a\":[", "1", "]}", 127, WXJSONERR_NONE_OK);
+    testDepth("{\"a\":[", "1", "]}", 128, WXJSONERR_MAX_DEPTH_EXCEEDED);
+    testDepth("[", "", "", 1000, WXJSONERR_MAX_DEPTH_EXCEEDED);
+    testDepth("{\"a\":", "", "", 1000, WXJSONERR_MAX_DEPTH_EXCEEDED);
+    WXJSON_MaxParseDepth = 2;
+    testDepth("[", "1", "]", 2, WXJSONERR_NONE_OK);
+    testDepth("[", "1", "]", 3, WXJSONERR_MAX_DEPTH_EXCEEDED);
+    WXJSON_MaxParseDepth = 255;
+    WXJSON_LocalMaxParseDepth = 3;
+    testDepth("[", "1", "]", 3, WXJSONERR_NONE_OK);
+    testDepth("[", "1", "]", 4, WXJSONERR_MAX_DEPTH_EXCEEDED);
+    WXJSON_LocalMaxParseDepth = 0;
+
+    (void) fprintf(stderr, "Depth limit tests complete\n");
 
 
     /* And now to full parsing */

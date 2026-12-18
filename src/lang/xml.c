@@ -11,6 +11,10 @@
 
 /* The original MiniXML was all regex, then I learned about lexical parsing */
 
+/* Arbitrary default for parsing limit, can modify from process */
+int WXML_MaxParseDepth = 255;
+__thread int WXML_LocalMaxParseDepth = 0;
+
 /* These appear up front so the parser can use them... */
 
 /**
@@ -534,13 +538,20 @@ static WXMLNamespace *_assignNS(WXMLElement *elmnt, char *name,
 WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                          char *errorMsg, int errorMsgLen) {
     WXMLElement *retval = NULL, *current = NULL;
+    int offset, depth = 0, maxDepth;
     WXMLNamespace *ns, *dfltNs;
     WXMLAttribute *attr = NULL;
     unsigned int lineNo;
     WXMLTokenType type;
     WXMLLexer lexer;
     char *nm, *tmp;
-    int offset;
+
+    /* If set, local limit can only restrict global */
+    maxDepth = WXML_MaxParseDepth;
+    if ((WXML_LocalMaxParseDepth > 0) &&
+            (WXML_LocalMaxParseDepth < maxDepth)) {
+        maxDepth = WXML_LocalMaxParseDepth;
+    }
 
     /* Parse away, use stack instead of recursive descent */
     *errorMsg = '\0';
@@ -598,12 +609,23 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                  break;
             }
 
+            /* Ensure limited depth, to avoid recursion overflow elsewhere */
+            if (depth >= maxDepth) {
+                (void) snprintf(errorMsg, errorMsgLen,
+                                "Syntax error: maximum element nesting depth "
+                                "exceeded (line %d)", lexer.lineNumber);
+                if (retval != NULL) WXML_Destroy(retval);
+                retval = current = NULL;
+                break;
+            }
+
             /* At this point, we can create the element in the stack */
             current = WXML_AllocateElement(current, lexer.lastToken.val,
                                            NULL, NULL, FALSE);
             if (current == NULL) goto memfail;
             lexer.lastToken.val = NULL;
             if (retval == NULL) retval = current;
+            depth++;
 
             /* Process the remaining tag elements (attributes) */
             lineNo = lexer.lineNumber;
@@ -719,7 +741,10 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
             }
 
             /* If the final token was empty close, then pop it */
-            if (type == WXMLTK_EMPTY_ELMNT_TAG_END) current = current->parent;
+            if (type == WXMLTK_EMPTY_ELMNT_TAG_END) {
+                current = current->parent;
+                depth--;
+            }
 
             /* Reset the whitespace if we aren't in element context */
             if (current == NULL) lexer.ignoreWhitespace = TRUE;
@@ -797,6 +822,7 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
 
             /* After all that, it's pretty easy to close an element! */
             current = current->parent;
+            depth--;
 
             /* Reset the whitespace if we aren't in element context */
             if (current == NULL) lexer.ignoreWhitespace = TRUE;

@@ -65,7 +65,10 @@ typedef enum {
     WXJSONERR_MISSING_COLON = 15,
 
     /* Invalid object continuation (comma or end of object) */
-    WXJSONERR_OBJECT_CONTINUE = 16
+    WXJSONERR_OBJECT_CONTINUE = 16,
+
+    /* Nesting of objects/arrays exceeds WXJSON_MaxParseDepth */
+    WXJSONERR_MAX_DEPTH_EXCEEDED = 17
 } WXJSONErrorCode;
 
 /*
@@ -185,6 +188,14 @@ typedef struct {
         } error;
     } value;
 } WXJSONValue;
+
+/*
+ * Global and thread-local limit for JSON parsing depths.  First set globally,
+ * second in local override (smaller), zero for global fallback.  Set and clear
+ * immediately around parse in fiber context.
+ */
+extern int WXJSON_MaxParseDepth;
+extern __thread int WXJSON_LocalMaxParseDepth;
 
 /**
  * Parse/decode a JSON document, returning a corresponding data representation.

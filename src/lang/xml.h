@@ -1,7 +1,7 @@
 /*
  * Structures and methods for parsing, representing and generating XML data.
  *
- * Copyright (C) 1997-2020 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 1997-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
@@ -137,6 +137,14 @@ WXMLNamespace *WXML_AllocateNamespace(WXMLElement *origin, const char *prefix,
 WXMLAttribute *WXML_AllocateAttribute(WXMLElement *elmnt, const char *name,
                                       WXMLNamespace *namespace, const char *val,
                                       int duplicate);
+
+/*
+ * Global and thread-local limit for XML parsing depths.  First set globally,
+ * second in local override (smaller), zero for global fallback.  Set and clear
+ * immediately around parse in fiber context.
+ */
+extern int WXML_MaxParseDepth;
+extern __thread int WXML_LocalMaxParseDepth;
 
 /**
  * Parse/decode XML text, returning a corresponding document representation.
