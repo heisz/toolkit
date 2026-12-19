@@ -129,9 +129,12 @@ void *WXArray_Push(WXArray *array, void *object) {
  */
 void *WXArray_Pop(WXArray *array, void *object) {
     if (array->length == 0) return NULL;
-    (void) memcpy(object, ((uint8_t *) array->array) +
-                                     ((--array->length) * array->objectSize),
-                  array->objectSize);
+    array->length--;
+    if (object != NULL) {
+        (void) memcpy(object, ((uint8_t *) array->array) +
+                                     (array->length * array->objectSize),
+                      array->objectSize);
+    }
     return object;
 }
 

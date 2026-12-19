@@ -134,6 +134,7 @@ EXTRA_dbsched_DEPENDENCIES = @MYSQL_DRV_OBJ@ @PGSQL_DRV_OBJ@
 xml_SOURCES = xml.c
 xml_LDADD = $(top_builddir)/src/lang/xml.lo \
             $(top_builddir)/src/lang/encoding.lo \
+            $(top_builddir)/src/utility/array.lo \
             $(top_builddir)/src/utility/buffer.lo \
             $(top_builddir)/src/utility/mem.lo \
             -ldl -lm

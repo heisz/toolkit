@@ -56,7 +56,13 @@ static struct LexErrorDef {
      { "<a\n   attr='oh wait'\n>&#12a;", "Invalid numeric character entity" },
      { "<a>&#xD800;</a>", "Invalid numeric character entity" },
      { "<a>&#x110000;</a>", "Invalid numeric character entity" },
-     { "<a>&#0;</a>", "Invalid numeric character entity" }
+     { "<a>&#0;</a>", "Invalid numeric character entity" },
+     { "<a>&#x;</a>", "Invalid numeric character entity" },
+     { "<a>&#x 41;</a>", "Invalid numeric character entity" },
+     { "<a>&#x+41;</a>", "Invalid numeric character entity" },
+     { "<a>&#65</a>", "Invalid numeric character entity" },
+     { "<a>&amp</a>", "Invalid character entity" },
+     { "<a>trailing &", "Invalid character entity" }
 };
 
 #define LEX_ERROR_COUNT \
@@ -137,9 +143,9 @@ static void testDepth(char *open, char *leaf, char *close, int cnt,
  * Main testing entry point.  Lots of parsing is about to follow...
  */
 int main(int argc, char **argv) {
+    char errorMsg[1024], *big, *ptr;
     WXMLElement *doc, *child;
     WXMLAttribute *attr;
-    char errorMsg[1024];
     WXMLTokenType type;
     WXBuffer buffer;
     WXMLLexer lex;
@@ -273,6 +279,114 @@ int main(int argc, char **argv) {
                              "\xF0\x9F\x98\x80" "A") != 0) {
         (void) fprintf(stderr, "Incorrect unicode character references\n");
         exit(1);
+    }
+    WXML_Destroy(doc);
+
+    /* Mixed entities, decoded results must not be decoded again */
+    doc = WXML_Decode("<a>pre&lt;mid&gt;&#65;&amp;lt;&#x26;amp;post</a>",
+                      FALSE, errorMsg, sizeof(errorMsg));
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Failed to parse entity doc: %s\n", errorMsg);
+        exit(1);
+    }
+    if (strcmp(doc->content, "pre<mid>A&lt;&amp;post") != 0) {
+        (void) fprintf(stderr, "Incorrect entity decoding: '%s'\n",
+                       doc->content);
+        exit(1);
+    }
+    WXML_Destroy(doc);
+
+    /* Test large set of entities, check timing for linear conversion */
+    big = (char *) WXMalloc(4 * 250000 + 16);
+    if (big == NULL) {
+        (void) fprintf(stderr, "Memory failure in entity run test\n");
+        exit(1);
+    }
+    (void) strcpy(big, "<a>");
+    for (idx = 0; idx < 250000; idx++) {
+        (void) memcpy(big + 3 + 4 * idx, "&lt;", 4);
+    }
+    (void) strcpy(big + 3 + 4 * 250000, "</a>");
+    doc = WXML_Decode(big, FALSE, errorMsg, sizeof(errorMsg));
+    WXFree(big);
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Failed to parse entity run: %s\n",
+                       errorMsg);
+        exit(1);
+    }
+    if (strlen(doc->content) != 250000) {
+        (void) fprintf(stderr, "Incorrect entity run length\n");
+        exit(1);
+    }
+    for (idx = 0; idx < 250000; idx++) {
+        if (doc->content[idx] != '<') {
+            (void) fprintf(stderr, "Incorrect entity run content\n");
+            exit(1);
+        }
+    }
+    WXML_Destroy(doc);
+
+    /* Fragmented content with multiple levels and tracking reuse */
+    doc = WXML_Decode("<r>R1<a>A1<b>B1<c>C</c>B2</b>A2<x/>A3</a>R2"
+                      "<d>D1<![CDATA[]]>D2<x/><!-- c -->D3</d>R3</r>",
+                      TRUE, errorMsg, sizeof(errorMsg));
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Failed to parse fragment doc: %s\n", errorMsg);
+        exit(1);
+    }
+    child = doc->children;
+    while ((child != NULL) && (child->name == NULL)) child = child->next;
+    if ((strcmp(doc->content, "R1R2R3") != 0) || (child == NULL) ||
+            (strcmp(child->content, "A1A2A3") != 0) ||
+            (strcmp(child->children->next->content, "B1B2") != 0) ||
+            (strcmp(doc->lastChild->content, "R3") != 0)) {
+        (void) fprintf(stderr, "Incorrect fragmented content\n");
+        exit(1);
+    }
+    child = child->next;
+    while ((child != NULL) && (child->name == NULL)) child = child->next;
+    if ((child == NULL) || (strcmp(child->content, "D1D2D3") != 0)) {
+        (void) fprintf(stderr, "Incorrect sibling fragmented content\n");
+        exit(1);
+    }
+    WXML_Destroy(doc);
+
+    /* Same as big entities, check linear time for large number of fragments */
+    big = (char *) WXMalloc(500000 + 16 * 100000 + 16);
+    if (big == NULL) {
+        (void) fprintf(stderr, "Memory failure in fragment test\n");
+        exit(1);
+    }
+    (void) strcpy(big, "<a>");
+    ptr = big + 3;
+    (void) memset(ptr, 'x', 500000);
+    ptr += 500000;
+    for (idx = 0; idx < 100000; idx++) {
+        if ((idx & 1) == 0) {
+            (void) memcpy(ptr, "<b/>x", 5);
+            ptr += 5;
+        } else {
+            (void) memcpy(ptr, "<![CDATA[]]>x", 13);
+            ptr += 13;
+        }
+    }
+    (void) strcpy(ptr, "</a>");
+    doc = WXML_Decode(big, FALSE, errorMsg, sizeof(errorMsg));
+    WXFree(big);
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Failed to parse fragment run: %s\n",
+                       errorMsg);
+        exit(1);
+    }
+    if (strlen(doc->content) != 600000) {
+        (void) fprintf(stderr, "Incorrect fragment run length\n");
+        exit(1);
+    }
+    for (idx = 0; idx < 600000; idx++) {
+        if (doc->content[idx] != 'x') {
+            (void) fprintf(stderr, "Incorrect fragment run content\n");
+            exit(1);
+        }
     }
     WXML_Destroy(doc);
 
@@ -455,6 +569,24 @@ int main(int argc, char **argv) {
     attr = (WXMLAttribute *) WXML_Find(doc, "//#id2//@attr", FALSE);
     if ((attr == NULL) || (strcmp(attr->name, "attr") != 0)) {
         (void) fprintf(stderr, "Did not find the descend attribute from id\n");
+        exit(1);
+    }
+    WXML_Destroy(doc);
+
+    /* Valueless id attributes are legal (here) but must not match */
+    doc = WXML_Decode("<r><x ID/><y Id id='target'/></r>",
+                      FALSE, errorMsg, sizeof(errorMsg));
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Failed to parse valueless id: %s\n", errorMsg);
+        exit(1);
+    }
+    child = (WXMLElement *) WXML_Find(doc, "#target", TRUE);
+    if ((child == NULL) || (strcmp(child->name, "y") != 0)) {
+        (void) fprintf(stderr, "Did not find id past valueless id\n");
+        exit(1);
+    }
+    if (WXML_Find(doc, "#", TRUE) != NULL) {
+        (void) fprintf(stderr, "Valueless id matched empty id lookup\n");
         exit(1);
     }
     WXML_Destroy(doc);

@@ -7,6 +7,7 @@
  */
 #include "xmlint.h"
 #include "encoding.h"
+#include "array.h"
 #include <ctype.h>
 
 /* The original MiniXML was all regex, then I learned about lexical parsing */
@@ -240,9 +241,9 @@ static uint8_t xmlIdFlags[]= {
 static WXMLTokenType _allocTextToken(WXMLLexer *lexer, WXMLTokenType type,
                                      char *ptr, int len, int condense,
                                      char *errorMsg, int errorMsgLen) {
-    char *str, *enc, *eptr;
+    char *src, *dst, *end, *amp;
+    int digits, hex;
     long ch;
-    int l;
 
     /* Clone from source */
     lexer->lastToken.val = WXCalloc(len + 1);
@@ -253,74 +254,98 @@ static WXMLTokenType _allocTextToken(WXMLLexer *lexer, WXMLTokenType type,
     (void) memcpy(lexer->lastToken.val, ptr, len);
     lexer->lastToken.val[len] = '\0';
 
-    /* Condense character entities if so indicated */
+    /* Condense character entities if so indicated (walking reduction) */
     if (condense) {
-        str = lexer->lastToken.val;
-        while (str != NULL) {
-            str = strchr(str, '&');
-            if (str != NULL) {
-                l = strlen(enc = (str + 1));
-                if (strncmp(enc, "amp;", 4) == 0) {
-                    *(str++) = '&';
-                    (void) memmove(str, enc + 4, l - 3);
-                } else if (strncmp(enc, "apos;", 5) == 0) {
-                    *(str++) = '\'';
-                    (void) memmove(str, enc + 5, l - 4);
-                } else if (strncmp(enc, "lt;", 3) == 0) {
-                    *(str++) = '<';
-                    (void) memmove(str, enc + 3, l - 2);
-                } else if (strncmp(enc, "gt;", 3) == 0) {
-                    *(str++) = '>';
-                    (void) memmove(str, enc + 3, l - 2);
-                } else if (strncmp(enc, "quot;", 5) == 0) {
-                    *(str++) = '"';
-                    (void) memmove(str, enc + 5, l - 4);
-                } else if ((*(enc++) == '#') &&
-                               (isdigit(*enc) || (*enc == 'x'))) {
-                    if (*enc == 'x') {
-                        ch = strtol(enc + 1, &eptr, 16);
-                    } else {
-                        ch = strtol(enc, &eptr, 10);
-                    }
+        src = dst = lexer->lastToken.val;
+        end = src + len;
+        while (src < end) {
+            /* Copy over plain text up until next entity marker */
+            amp = (char *) memchr(src, '&', end - src);
+            if (amp == NULL) amp = end;
+            if (dst != src) (void) memmove(dst, src, amp - src);
+            dst += amp - src;
+            src = amp;
+            if (src >= end) break;
 
-                    /* Surrogates are not acceptable as XML entities */
-                    if ((*eptr != ';') || (ch <= 0) || (ch > 0x10FFFF) ||
-                            ((ch >= 0xD800) && (ch <= 0xDFFF))) {
-                        (void) snprintf(errorMsg, errorMsgLen,
-                                       "Invalid numeric character entity ref"
-                                       "erence (line %d)", lexer->lineNumber);
-                        WXFree(lexer->lastToken.val);
-                        lexer->lastToken.val = NULL;
-                        return (lexer->lastToken.type = WXMLTK_ERROR);
+            src++;
+            if (strncmp(src, "amp;", 4) == 0) {
+                *(dst++) = '&';
+                src += 4;
+            } else if (strncmp(src, "apos;", 5) == 0) {
+                *(dst++) = '\'';
+                src += 5;
+            } else if (strncmp(src, "lt;", 3) == 0) {
+                *(dst++) = '<';
+                src += 3;
+            } else if (strncmp(src, "gt;", 3) == 0) {
+                *(dst++) = '>';
+                src += 3;
+            } else if (strncmp(src, "quot;", 5) == 0) {
+                *(dst++) = '"';
+                src += 5;
+            } else if ((*src == '#') &&
+                           (isdigit((unsigned char) *(src + 1)) ||
+                                                        (*(src + 1) == 'x'))) {
+                /* Hand decode numeric, avoid 'special' chars and overflow */
+                src++;
+                hex = (*src == 'x');
+                if (hex) src++;
+                ch = 0;
+                digits = 0;
+                while ((hex) ? isxdigit((unsigned char) *src) :
+                               isdigit((unsigned char) *src)) {
+                    /* Stop before overflow occurs */
+                    if (ch <= 0x10FFFF) {
+                        if (!hex) {
+                            ch = ch * 10 + (*src - '0');
+                        } else if (*src <= '9') {
+                            ch = (ch << 4) | (*src - '0');
+                        } else {
+                            ch = (ch << 4) | ((*src | 0x20) - 'a' + 10);
+                        }
                     }
+                    src++;
+                    digits++;
+                }
 
-                    /* UTF-8 is always shorter than entity, so overlay safe */
-                    if (ch <= 0x7F) {
-                        *(str++) = (char) ch;
-                    } else if (ch <= 0x7FF) {
-                        *(str++) = (char) (0xC0 | ((ch >> 6) & 0x1F));
-                        *(str++) = (char) (0x80 | (ch & 0x3F));
-                    } else if (ch <= 0xFFFF) {
-                        *(str++) = (char) (0xE0 | ((ch >> 12) & 0x0F));
-                        *(str++) = (char) (0x80 | ((ch >> 6) & 0x3F));
-                        *(str++) = (char) (0x80 | (ch & 0x3F));
-                    } else {
-                        *(str++) = (char) (0xF0 | ((ch >> 18) & 0x07));
-                        *(str++) = (char) (0x80 | ((ch >> 12) & 0x3F));
-                        *(str++) = (char) (0x80 | ((ch >> 6) & 0x3F));
-                        *(str++) = (char) (0x80 | (ch & 0x3F));
-                    }
-                    (void) memmove(str, eptr + 1, l - (eptr - enc) - 1);
-                } else {
+                /* Surrogates are not acceptable as XML entities */
+                if ((digits == 0) || (*src != ';') || (ch <= 0) ||
+                        (ch > 0x10FFFF) || ((ch >= 0xD800) && (ch <= 0xDFFF))) {
                     (void) snprintf(errorMsg, errorMsgLen,
-                                   "Invalid character entity reference "
-                                   "(line %d)", lexer->lineNumber);
+                                   "Invalid numeric character entity ref"
+                                   "erence (line %d)", lexer->lineNumber);
                     WXFree(lexer->lastToken.val);
                     lexer->lastToken.val = NULL;
                     return (lexer->lastToken.type = WXMLTK_ERROR);
                 }
+                src++;
+
+                /* UTF-8 is always shorter than entity, so overlay safe */
+                if (ch <= 0x7F) {
+                    *(dst++) = (char) ch;
+                } else if (ch <= 0x7FF) {
+                    *(dst++) = (char) (0xC0 | ((ch >> 6) & 0x1F));
+                    *(dst++) = (char) (0x80 | (ch & 0x3F));
+                } else if (ch <= 0xFFFF) {
+                    *(dst++) = (char) (0xE0 | ((ch >> 12) & 0x0F));
+                    *(dst++) = (char) (0x80 | ((ch >> 6) & 0x3F));
+                    *(dst++) = (char) (0x80 | (ch & 0x3F));
+                } else {
+                    *(dst++) = (char) (0xF0 | ((ch >> 18) & 0x07));
+                    *(dst++) = (char) (0x80 | ((ch >> 12) & 0x3F));
+                    *(dst++) = (char) (0x80 | ((ch >> 6) & 0x3F));
+                    *(dst++) = (char) (0x80 | (ch & 0x3F));
+                }
+            } else {
+                (void) snprintf(errorMsg, errorMsgLen,
+                               "Invalid character entity reference "
+                               "(line %d)", lexer->lineNumber);
+                WXFree(lexer->lastToken.val);
+                lexer->lastToken.val = NULL;
+                return (lexer->lastToken.type = WXMLTK_ERROR);
             }
         }
+        *dst = '\0';
     }
 
     return (lexer->lastToken.type = type);
@@ -523,10 +548,15 @@ static WXMLNamespace *_assignNS(WXMLElement *elmnt, char *name,
     return dflt;
 }
 
+/* Tracking structure for content length/alloc assembly (depth stacked) */
+typedef struct {
+    int len, alloc;
+} ContentTracker;
+
 /**
  * Parse/decode XML text, returning a corresponding document representation.
  *
- * @param content The XML document/content to be parsed.
+ * @param content The XML document/content to be parsed (less than 2Gb).
  * @param retainTextFragments If TRUE (non-zero), text fragments are retained
  *                            (NULL-named children) and consolidated in parent
  *                            element.  If FALSE, only consolidated content is
@@ -537,14 +567,16 @@ static WXMLNamespace *_assignNS(WXMLElement *elmnt, char *name,
  */
 WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                          char *errorMsg, int errorMsgLen) {
+    ContentTracker trkBlock[16], trkInit = { 0, 0 }, *trk;
+    int offset, depth = 0, maxDepth, fragLen, newLen;
     WXMLElement *retval = NULL, *current = NULL;
-    int offset, depth = 0, maxDepth;
     WXMLNamespace *ns, *dfltNs;
     WXMLAttribute *attr = NULL;
     unsigned int lineNo;
     WXMLTokenType type;
     WXMLLexer lexer;
     char *nm, *tmp;
+    WXArray track;
 
     /* If set, local limit can only restrict global */
     maxDepth = WXML_MaxParseDepth;
@@ -552,6 +584,9 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
             (WXML_LocalMaxParseDepth < maxDepth)) {
         maxDepth = WXML_LocalMaxParseDepth;
     }
+
+    /* Prep for fragment tracking, most documents won't ever allocate */
+    WXArray_InitLocal(&track, ContentTracker, trkBlock, 16);
 
     /* Parse away, use stack instead of recursive descent */
     *errorMsg = '\0';
@@ -626,6 +661,7 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
             lexer.lastToken.val = NULL;
             if (retval == NULL) retval = current;
             depth++;
+            if (WXArray_Push(&track, &trkInit) == NULL) goto memfail;
 
             /* Process the remaining tag elements (attributes) */
             lineNo = lexer.lineNumber;
@@ -744,6 +780,7 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
             if (type == WXMLTK_EMPTY_ELMNT_TAG_END) {
                 current = current->parent;
                 depth--;
+                (void) WXArray_Pop(&track, NULL);
             }
 
             /* Reset the whitespace if we aren't in element context */
@@ -823,6 +860,7 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
             /* After all that, it's pretty easy to close an element! */
             current = current->parent;
             depth--;
+            (void) WXArray_Pop(&track, NULL);
 
             /* Reset the whitespace if we aren't in element context */
             if (current == NULL) lexer.ignoreWhitespace = TRUE;
@@ -836,19 +874,32 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                 }
             }
 
+            /* Current element is always at the top of the tracking stack */
+            trk = ((ContentTracker *) track.array) + (track.length - 1);
+            fragLen = strlen(lexer.lastToken.val);
+
             /* Just append to what's there (or just initialize) */
             if (current->content == NULL) {
                 /* Just steal the allocated value */
                 current->content = lexer.lastToken.val;
                 lexer.lastToken.val = NULL;
+                trk->len = fragLen;
+                trk->alloc = fragLen + 1;
             } else {
-                tmp = WXMalloc(strlen(current->content) +
-                                   strlen(lexer.lastToken.val) + 1);
-                if (tmp == NULL) goto memfail;
-                (void) strcpy(tmp, current->content);
-                (void) strcat(tmp, lexer.lastToken.val);
-                WXFree(current->content);
-                current->content = tmp;
+                /* Standard doubling length growing algorithm */
+                if ((trk->len + fragLen + 1) > trk->alloc) {
+                    newLen = trk->alloc * 2;
+                    if (newLen < (trk->len + fragLen + 1)) {
+                        newLen = trk->len + fragLen + 1;
+                    }
+                    tmp = (char *) WXRealloc(current->content, newLen);
+                    if (tmp == NULL) goto memfail;
+                    current->content = tmp;
+                    trk->alloc = newLen;
+                }
+                (void) memcpy(current->content + trk->len,
+                              lexer.lastToken.val, fragLen + 1);
+                trk->len += fragLen;
 
                 WXFree(lexer.lastToken.val);
                 lexer.lastToken.val = NULL;
@@ -880,12 +931,14 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                         "Empty document, no root element found");
     }
     if (lexer.lastToken.val != NULL) WXFree(lexer.lastToken.val);
+    WXArray_Destroy(&track);
 
     return retval;
 
     /* Ugh, I usually hate goto's but this is the perfect usage */
 memfail:
     if (lexer.lastToken.val != NULL) WXFree(lexer.lastToken.val);
+    WXArray_Destroy(&track);
     (void) snprintf(errorMsg, errorMsgLen, "%s", _memFail);
     if (retval != NULL) WXML_Destroy(retval);
     return NULL;
@@ -1325,7 +1378,8 @@ void *WXML_Find(WXMLElement *root, const char *path, int descendant) {
     } else if (*path == '#') {
         attr = root->attributes;
         while (attr != NULL) {
-            if (strcasecmp(attr->name, "id") == 0) {
+            if ((attr->value != NULL) &&
+                    (strcasecmp(attr->name, "id") == 0)) {
                 if ((strncmp(attr->value, path + 1, len - 1) == 0) &&
                                       (strlen(attr->value) == len - 1)) {
                     /* Match is exact or possible descendant */

@@ -24,6 +24,7 @@
  *   provide straightforward access to content only.  The decode/encode
  *   operations are not completely reversible and all significant whitespace
  *   is preserved
+ * - the parser uses standard int offsets, so documents are limited to 2Gb
  */
 
 /* Structure representing namespace information */
@@ -149,7 +150,7 @@ extern __thread int WXML_LocalMaxParseDepth;
 /**
  * Parse/decode XML text, returning a corresponding document representation.
  *
- * @param content The XML document/content to be parsed.
+ * @param content The XML document/content to be parsed (less than 2Gb).
  * @param retainTextFragments If TRUE (non-zero), text fragments are retained
  *                            (NULL-named children) and consolidated in parent
  *                            element.  If FALSE, only consolidated content is

@@ -105,6 +105,26 @@ int main(int argc, char **argv) {
         exit(1);
     }
 
+    /* Broke this, discarding pop (NULL target) still reduces length */
+    if (WXArray_Push(&array, &tst) == NULL) {
+        (void) fprintf(stderr, "Failed to push for discard\n");
+        exit(1);
+    }
+    tst.ptr = three;
+    if (WXArray_Push(&array, &tst) == NULL) {
+        (void) fprintf(stderr, "Failed to push for discard\n");
+        exit(1);
+    }
+    (void) WXArray_Pop(&array, NULL);
+    if (array.length != 1) {
+        (void) fprintf(stderr, "Discarding pop did not remove entry\n");
+        exit(1);
+    }
+    if ((WXArray_Pop(&array, &tst) == NULL) || (tst.ptr != two)) {
+        (void) fprintf(stderr, "Incorrect pop after discard\n");
+        exit(1);
+    }
+
     WXArray_Destroy(&array);
 
     (void) WXArray_Init(&array, Misaligned, 0);
@@ -126,6 +146,8 @@ int main(int argc, char **argv) {
         }
     }
     WXArray_Destroy(&array);
+
+    (void) fprintf(stdout, "All tests passed\n");
 
     return 0;
 }
