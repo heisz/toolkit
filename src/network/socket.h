@@ -1,7 +1,7 @@
 /*
  * General methods for network socket creation and processing.
  *
- * Copyright (C) 1997-2020 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 1997-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
@@ -25,6 +25,7 @@
 #define WXNRC_READ_REQUIRED 2
 #define WXNRC_WRITE_REQUIRED 4
 #define WXNRC_WAIT_REQUIRED 8
+#define WXNRC_RW_REQUIRED (WXNRC_READ_REQUIRED | WXNRC_WRITE_REQUIRED)
 
 /*
  * Integration type definition to hold a socket descriptor across platforms

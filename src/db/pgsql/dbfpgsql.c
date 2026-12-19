@@ -158,8 +158,8 @@ static int connectPollHandler(PGconn *db, pgPollFn pollFn) {
 
 /* Similar function to handle asynchronous polling on query/result execution */
 static PGresult *waitResult(WXPGSQLConnection *pgConn, char *errorMsg) {
+    int rc, sock, lastSock = -1, hadError = FALSE;
     PGresult *rslt = NULL, *tmp;
-    int rc, hadError = FALSE;
     ExecStatusType status;
     uint32_t events;
 
@@ -173,9 +173,15 @@ static PGresult *waitResult(WXPGSQLConnection *pgConn, char *errorMsg) {
             break;
         }
 
+        /* Track socket changes, libpq could arbitrarily change or close */
+        sock = PQsocket(pgConn->db);
+        if ((lastSock >= 0) && (lastSock != sock)) {
+            _dbxfSocketRelease(lastSock);
+        }
+        lastSock = sock;
+
         /* Wait for additional write, also need read for exchanges */
-        events = _dbxfSocketWait(PQsocket(pgConn->db),
-                                 WXNRC_READ_REQUIRED | WXNRC_WRITE_REQUIRED);
+        events = _dbxfSocketWait(sock, WXNRC_RW_REQUIRED);
         if (events == 0) {
             hadError = TRUE;
             break;
@@ -191,8 +197,14 @@ static PGresult *waitResult(WXPGSQLConnection *pgConn, char *errorMsg) {
     while (!hadError) {
         /* Wait and process inbound until an end marker is hit (non-busy) */
         while (PQisBusy(pgConn->db) == 1) {
-            events = _dbxfSocketWait(PQsocket(pgConn->db),
-                                    WXNRC_READ_REQUIRED);
+            /* Socket might have changed, release original if so */
+            sock = PQsocket(pgConn->db);
+            if ((lastSock >= 0) && (lastSock != sock)) {
+                _dbxfSocketRelease(lastSock);
+            }
+            lastSock = sock;
+
+            events = _dbxfSocketWait(sock, WXNRC_READ_REQUIRED);
             if ((events == 0) || (PQconsumeInput(pgConn->db) != 1)) {
                 hadError = TRUE;
                 break;
@@ -219,8 +231,10 @@ static PGresult *waitResult(WXPGSQLConnection *pgConn, char *errorMsg) {
         }
     }
 
-    /* Ensure detachment of any associated connection socket instances */
-    _dbxfSocketRelease(PQsocket(pgConn->db));
+    /* Detach the registered sockets (note socket is -1 if closed) */
+    if (lastSock >= 0) _dbxfSocketRelease(lastSock);
+    sock = PQsocket(pgConn->db);
+    if ((sock >= 0) && (sock != lastSock)) _dbxfSocketRelease(sock);
 
     if (hadError) {
         /* On any error, there may be incomplete traffic to resolve */
@@ -450,8 +464,8 @@ static int resetConnResults(WXDBConnection *conn) {
     pgConn->lastRowId = 0;
     *(conn->lastErrorMsg) = '\0';
 
-    /* Clean up from any earlier connection failures */
-    if (pgConn->needsReset) {
+    /* Clean up from any earlier connection failures (flagged or not) */
+    if ((pgConn->needsReset) || (PQstatus(pgConn->db) == CONNECTION_BAD)) {
         if (!pgsqlResetConn(pgConn, conn->lastErrorMsg)) {
             return WXDRC_DB_ERROR;
         }
@@ -471,6 +485,7 @@ static int txnCommand(WXDBConnection *conn, const char *cmd) {
     if (PQsendQuery(pgConn->db, cmd) != 1) {
         _dbxfStrNCpy(conn->lastErrorMsg, PQerrorMessage(pgConn->db),
                      WXDB_FIXED_ERROR_SIZE);
+        if (PQstatus(pgConn->db) == CONNECTION_BAD) pgConn->needsReset = TRUE;
         return WXDRC_DB_ERROR;
     }
     rslt = waitResult(pgConn, conn->lastErrorMsg);
@@ -520,6 +535,7 @@ static int WXDBPGSQLQry_Execute(WXDBConnection *conn, const char *query) {
     if (PQsendQuery(pgConn->db, query) != 1) {
         _dbxfStrNCpy(conn->lastErrorMsg, PQerrorMessage(pgConn->db),
                      WXDB_FIXED_ERROR_SIZE);
+        if (PQstatus(pgConn->db) == CONNECTION_BAD) pgConn->needsReset = TRUE;
         return WXDRC_DB_ERROR;
     }
     rslt = waitResult(pgConn, conn->lastErrorMsg);
@@ -556,6 +572,7 @@ static WXDBResultSet *WXDBPGSQLQry_ExecuteQuery(WXDBConnection *conn,
     if (PQsendQuery(pgConn->db, query) != 1) {
         _dbxfStrNCpy(conn->lastErrorMsg, PQerrorMessage(pgConn->db),
                      WXDB_FIXED_ERROR_SIZE);
+        if (PQstatus(pgConn->db) == CONNECTION_BAD) pgConn->needsReset = TRUE;
         return NULL;
     }
     rslt = waitResult(pgConn, conn->lastErrorMsg);
@@ -601,8 +618,8 @@ static int resetStmtResults(WXPGSQLStatement *pstmt) {
     pstmt->lastRowId = 0;
     *(pstmt->base.lastErrorMsg) = '\0';
 
-    /* Clean up from any earlier connection failures */
-    if (pgConn->needsReset) {
+    /* Clean up from any earlier connection failures (flagged or not) */
+    if ((pgConn->needsReset) || (PQstatus(pgConn->db) == CONNECTION_BAD)) {
         if (!pgsqlResetConn(pgConn, pstmt->base.lastErrorMsg)) {
             return WXDRC_DB_ERROR;
         }
@@ -697,6 +714,7 @@ static WXDBStatement *WXDBPGSQLStmt_Prepare(WXDBConnection *conn,
     if (PQsendPrepare(pgConn->db, pstmt->stmtName, fstmt, 0, NULL) != 1) {
         _dbxfStrNCpy(conn->lastErrorMsg, PQerrorMessage(pgConn->db),
                      WXDB_FIXED_ERROR_SIZE);
+        if (PQstatus(pgConn->db) == CONNECTION_BAD) pgConn->needsReset = TRUE;
         WXFree(fstmt);
         freeStatement(pstmt);
         return NULL;
@@ -802,6 +820,7 @@ static int WXDBPGSQLStmt_Execute(WXDBStatement *stmt) {
                             pgStmt->paramFormats, 0) != 1) {
         _dbxfStrNCpy(stmt->lastErrorMsg, PQerrorMessage(pgConn->db),
                      WXDB_FIXED_ERROR_SIZE);
+        if (PQstatus(pgConn->db) == CONNECTION_BAD) pgConn->needsReset = TRUE;
         return WXDRC_DB_ERROR;
     }
     rslt = waitResult(pgConn, stmt->lastErrorMsg);
@@ -841,6 +860,7 @@ static WXDBResultSet *WXDBPGSQLStmt_ExecuteQuery(WXDBStatement *stmt) {
                             pgStmt->paramFormats, 0) != 1) {
         _dbxfStrNCpy(stmt->lastErrorMsg, PQerrorMessage(pgConn->db),
                      WXDB_FIXED_ERROR_SIZE);
+        if (PQstatus(pgConn->db) == CONNECTION_BAD) pgConn->needsReset = TRUE;
         return NULL;
     }
     rslt = waitResult(pgConn, stmt->lastErrorMsg);

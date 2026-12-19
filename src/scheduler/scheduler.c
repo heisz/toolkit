@@ -1127,7 +1127,11 @@ static void pdArm(GMPS_PollDesc *pd) {
     /* Level-triggered one shot, kernel notifies if already present/missed */
     ev.events = mask | EPOLLONESHOT;
     ev.data.u64 = (seq << GMPS_PD_FD_BITS) | (uint64_t) sock;
-    (void) epoll_ctl(scheduler.epollFd, EPOLL_CTL_MOD, sock, &ev);
+    if ((epoll_ctl(scheduler.epollFd, EPOLL_CTL_MOD, sock, &ev) != 0) &&
+            (errno == ENOENT)) {
+        /* Reused socket from unregistered drop, reregister */
+        (void) epoll_ctl(scheduler.epollFd, EPOLL_CTL_ADD, sock, &ev);
+    }
     (void) WXThread_MutexUnlock(&pdLock);
 }
 
