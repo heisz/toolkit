@@ -89,7 +89,14 @@ uint8_t *WXJSON_EscapeString(WXBuffer *buffer, char *str, int len) {
                             uniChar = (((uint32_t) ch) & 0x0F) << 12;
                             uniChar |= (((uint32_t) *(str++)) & 0x3F) << 6;
                             uniChar |= *(str++) & 0x3F;
-                            (void) sprintf(escBuff, "\\u%04X", uniChar);
+                            if ((uniChar < 0x800) ||
+                                    ((uniChar >= 0xD800) &&
+                                     (uniChar <= 0xDFFF))) {
+                                /* Overlong or surrogate (not valid in UTF-8) */
+                                (void) strcpy(escBuff, "\\u001A");
+                            } else {
+                                (void) sprintf(escBuff, "\\u%04X", uniChar);
+                            }
                             len -= 2;
                         }
                     }
@@ -97,7 +104,12 @@ uint8_t *WXJSON_EscapeString(WXBuffer *buffer, char *str, int len) {
                     /* Two-byte blk */
                     uniChar = (((uint32_t) ch) & 0x1F) << 6;
                     uniChar |= *(str++) & 0x3F;
-                    (void) sprintf(escBuff, "\\u%04X", uniChar);
+                    if (uniChar < 0x80) {
+                        /* Overlong UTF-8 character */
+                        (void) strcpy(escBuff, "\\u001A");
+                    } else {
+                        (void) sprintf(escBuff, "\\u%04X", uniChar);
+                    }
                     len--;
                 }
             }

@@ -81,6 +81,39 @@ int main(int argc, char **argv) {
         (void) fprintf(stderr, "Incorrect JSON encoding of invalid utf\n");
         exit(1);
     }
+    buffer.length = 0;
+    if ((WXJSON_EscapeString(&buffer,
+                             "\xC0\x80-\xC1\xBF-"
+                             "\xE0\x80\x80-\xE0\x9F\xBF",
+                             -1) == NULL) ||
+            (buffer.length != 27) ||
+            (strncmp((char *) buffer.buffer,
+                      "\\u001A-\\u001A-\\u001A-\\u001A", 27) != 0)) {
+        (void) fprintf(stderr, "Incorrect JSON encoding of overlong utf\n");
+        exit(1);
+    }
+    buffer.length = 0;
+    if ((WXJSON_EscapeString(&buffer, "\xED\xA0\x80-\xED\xBF\xBF",
+                             -1) == NULL) ||
+            (buffer.length != 13) ||
+            (strncmp((char *) buffer.buffer,
+                      "\\u001A-\\u001A", 13) != 0)) {
+        (void) fprintf(stderr, "Incorrect JSON encoding of utf surrogates\n");
+        exit(1);
+    }
+
+    /* While the values at the edges of those ranges are still valid */
+    buffer.length = 0;
+    if ((WXJSON_EscapeString(&buffer,
+                             "\xC2\x80\xE0\xA0\x80"
+                             "\xED\x9F\xBF\xEE\x80\x80",
+                             -1) == NULL) ||
+            (buffer.length != 24) ||
+            (strncmp((char *) buffer.buffer,
+                      "\\u0080\\u0800\\uD7FF\\uE000", 24) != 0)) {
+        (void) fprintf(stderr, "Incorrect JSON encoding of utf limits\n");
+        exit(1);
+    }
 
     /* XML */
     buffer.length = 0;
