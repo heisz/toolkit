@@ -209,6 +209,30 @@ int WXSocket_OpenUDPServer(const char *hostIpAddr, const char *service,
                            WXSocket *socketRef);
 
 /**
+ * Allocate and bind a server based on the provided bind address, either a TCP
+ * address or a Unix domain socket ('unix:<path>').
+ *
+ * @param bindAddr Either 'unix:<path>' or the hostname or IP address of the
+ *                 target network to bind to.  If NULL, binds to all networks
+ *                 (INADDR_ANY).
+ * @param service Either the service name or the port number to bind to.
+ *                Ignored for Unix domain sockets.
+ * @param groupName Name of the group allowed to connect to the Unix domain
+ *                  socket, NULL for the default (process) group.  Ignored for
+ *                  TCP sockets.
+ * @param sharedDirRef If non-NULL, returns TRUE if the directory containing
+ *                     the Unix domain socket is writable by group/other, which
+ *                     should warn about potential security issue.
+ * @param socketRef Pointer through which the created socket instance is
+ *                  returned (if applicable, depending on error conditions).
+ * @return WXNRC_OK if successful, suitable WXNRC_* error code on failure.  Use
+ *         WXSocket_GetLastErrNo to retrieve the failure condition.
+ */
+int WXSocket_OpenServer(const char *bindAddr, const char *service,
+                        const char *groupName, int *sharedDirRef,
+                        WXSocket *socketRef);
+
+/**
  * Wrapper around the server socket accept() call that includes support for
  * determination of the originating client IP address.  This method should
  * only be called where a read indication from the bound socket exists for

@@ -11,12 +11,15 @@
 #include <sys/types.h>
 #ifndef WIN32
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #ifdef HAVE_SYS_TIME_H
 #include <sys/time.h>
 #endif
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
 #else
 #include <mstcpip.h>
@@ -73,6 +76,10 @@ void _setSockErrNo(int errnum) {
 /* Mapping region for addrinfo errors */
 #define EAI_ERROR_OFFSET -10000000
 #define EAI_ERROR_LIMIT 1000
+
+/* Local errors for Unix sockets without a system equivalent */
+#define SOCKET_PATH_ERROR -10002001
+#define SOCKET_GROUP_ERROR -10002002
 
 /**
  * Obtain the error message/string associated to the provided system error
@@ -170,6 +177,8 @@ const char *WXSocket_GetErrorStr(int serrno) {
              (serrno < EAI_ERROR_OFFSET + EAI_ERROR_LIMIT)) {
          return gai_strerror(serrno - EAI_ERROR_OFFSET);
      }
+     if (serrno == SOCKET_PATH_ERROR) return "Socket path must be absolute";
+     if (serrno == SOCKET_GROUP_ERROR) return "Unknown socket group";
 
 #ifndef WIN32
      /* Different handling for errors from gethostbyname() in non-win */
@@ -285,7 +294,7 @@ int WXSocket_ValidateHostIpAddr(const char *hostIpAddr) {
     return rc;
 }
 
-/** 
+/**
  * Determine if the provided target is a numeric IPv4 or IPv6 hostname.
  *
  * @param hostIpAddr The target address to check.
@@ -761,10 +770,149 @@ int WXSocket_OpenUDPServer(const char *hostIpAddr, const char *service,
     return rc;
 }
 
+#ifndef _WXWIN_BUILD
+/* Cleanup the socket on a failure, preserving original error number */
+static int unixServerFail(int sockFd, const char *unlinkPath) {
+    int errnum = sockErrNo;
+
+    if (sockFd >= 0) WXSocket_Close((WXSocket) sockFd);
+    if (unlinkPath != NULL) (void) unlink(unlinkPath);
+    _setSockErrNo(errnum);
+    return WXNRC_SYS_ERROR;
+}
+
+/* TODO - expose this as a dedicated unix domain socket method? */
+static int openUnixServer(const char *path, const char *groupName,
+                          int *sharedDirRef, WXSocket *socketRef) {
+    struct sockaddr_un sockAddr;
+    struct group *grp = NULL;
+    struct stat info;
+    int sockFd, rc;
+    char *ptr;
+
+    /* Relative paths are a bad idea, daemons usually chdir() */
+    if (*path != '/') {
+        _setSockErrNo(SOCKET_PATH_ERROR);
+        return WXNRC_DATA_ERROR;
+    }
+    if (strlen(path) >= sizeof(sockAddr.sun_path)) {
+        _setSockErrNo(ENAMETOOLONG);
+        return WXNRC_DATA_ERROR;
+    }
+    if (groupName != NULL) {
+        grp = getgrnam(groupName);
+        if (grp == NULL) {
+            _setSockErrNo(SOCKET_GROUP_ERROR);
+            return WXNRC_DATA_ERROR;
+        }
+    }
+
+    /* Check writeability of the domain directory, for security warning/log */
+    (void) memset(&sockAddr, 0, sizeof(sockAddr));
+    (void) strcpy(sockAddr.sun_path, path);
+    ptr = strrchr(sockAddr.sun_path, '/');
+    if (ptr == sockAddr.sun_path) {
+        *(ptr + 1) = '\0';
+    } else {
+        *ptr = '\0';
+    }
+    if (stat(sockAddr.sun_path, &info) != 0) return WXNRC_SYS_ERROR;
+    if ((sharedDirRef != NULL) && ((info.st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
+        *sharedDirRef = TRUE;
+    }
+    sockAddr.sun_family = AF_UNIX;
+    (void) strcpy(sockAddr.sun_path, path);
+
+    /* Purge an prior remnant but only if inactive */
+    if (lstat(path, &info) == 0) {
+        if (!S_ISSOCK(info.st_mode)) {
+            _setSockErrNo(ENOTSOCK);
+            return WXNRC_DATA_ERROR;
+        }
+        sockFd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (sockFd < 0) return WXNRC_SYS_ERROR;
+        if (WXSocket_SetNonBlockingState((WXSocket) sockFd,
+                                         TRUE) != WXNRC_OK) {
+            return unixServerFail(sockFd, NULL);
+        }
+        rc = connect(sockFd, (struct sockaddr *) &sockAddr, sizeof(sockAddr));
+        if ((rc == 0) || (sockErrNo != ECONNREFUSED)) {
+            /* Potential block is still a valid (busy) socket instance */
+            if ((rc == 0) || (sockErrNo == EAGAIN)) _setSockErrNo(EADDRINUSE);
+            return unixServerFail(sockFd, NULL);
+        }
+        WXSocket_Close((WXSocket) sockFd);
+
+        /* Destroy the filesystem instance */
+        if (unlink(path) != 0) return WXNRC_SYS_ERROR;
+    }
+
+    /* Now we are clear to create the socket instance */
+    sockFd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (sockFd < 0) return WXNRC_SYS_ERROR;
+    if (bind(sockFd, (struct sockaddr *) &sockAddr, sizeof(sockAddr)) != 0) {
+        return unixServerFail(sockFd, NULL);
+    }
+
+    /* Set the ownership/permissions if group has been specified */
+    if (((grp != NULL) && (chown(path, (uid_t) -1, grp->gr_gid) != 0)) ||
+            (chmod(path, 0660) != 0)) {
+        return unixServerFail(sockFd, path);
+    }
+
+    /* And enable the listen conditions */
+    if (listen(sockFd, SOMAXCONN) != 0) {
+        return unixServerFail(sockFd, path);
+    }
+
+    if (socketRef != NULL) *socketRef = (WXSocket) sockFd;
+    return WXNRC_OK;
+}
+#endif
+
+/**
+ * Allocate and bind a server based on the provided bind address, either a TCP
+ * address or a Unix domain socket ('unix:<path>').
+ *
+ * @param bindAddr Either 'unix:<path>' or the hostname or IP address of the
+ *                 target network to bind to.  If NULL, binds to all networks
+ *                 (INADDR_ANY).
+ * @param service Either the service name or the port number to bind to.
+ *                Ignored for Unix domain sockets.
+ * @param groupName Name of the group allowed to connect to the Unix domain
+ *                  socket, NULL for the default (process) group.  Ignored for
+ *                  TCP sockets.
+ * @param sharedDirRef If non-NULL, returns TRUE if the directory containing
+ *                     the Unix domain socket is writable by group/other, which
+ *                     should warn about potential security issue.
+ * @param socketRef Pointer through which the created socket instance is
+ *                  returned (if applicable, depending on error conditions).
+ * @return WXNRC_OK if successful, suitable WXNRC_* error code on failure.  Use
+ *         WXSocket_GetLastErrNo to retrieve the failure condition.
+ */
+int WXSocket_OpenServer(const char *bindAddr, const char *service,
+                        const char *groupName, int *sharedDirRef,
+                        WXSocket *socketRef) {
+    if (sharedDirRef != NULL) *sharedDirRef = FALSE;
+    if (socketRef != NULL) *socketRef = INVALID_SOCKET_FD;
+
+    if ((bindAddr != NULL) &&
+            (strncmp(bindAddr, "unix:", 5) == 0)) {
+#ifdef _WXWIN_BUILD
+        _setSockErrNo(WSAEAFNOSUPPORT);
+        return WXNRC_DATA_ERROR;
+#else
+        return openUnixServer(bindAddr + 5, groupName, sharedDirRef, socketRef);
+#endif
+    }
+
+    return WXSocket_OpenTCPServer(bindAddr, service, socketRef);
+}
+
 /**
  * Wrapper around the server socket accept() call that includes support for
- * determination of the originating client IP address.  This method should 
- * only be called where a read indication from the bound socket exists for 
+ * determination of the originating client IP address.  This method should
+ * only be called where a read indication from the bound socket exists for
  * the queued connection instances.
  *
  * @param serverSocket The bound server socket to accept the connection from.
@@ -790,7 +938,7 @@ int WXSocket_Accept(WXSocket serverSocket, WXSocket *socketRef,
     struct sockaddr_in6 *srcAddrIN6;
     struct sockaddr_in srcAddrIN4;
     int errnum;
-    
+
     /* Perform the accept operation */
     srcAddrLen = sizeof(srcAddrInfo);
     (void) memset(&srcAddrInfo, 0, srcAddrLen);
