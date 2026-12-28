@@ -287,6 +287,36 @@ int main(int argc, char **argv) {
     }
     WXML_MaxNamespaces = 1024;
 
+    /* Nested namespaces hide outer ones, which return when scope closes */
+    doc = WXML_Decode("<a xmlns='d1' xmlns:x='x1'>"
+                        "<x:b xmlns='d2' xmlns:x='x2' x:k='v'>"
+                          "<c xmlns:x='x3' x:k='v'/><x:d/></x:b>"
+                        "<x:e x:k='v' y:k='v'/><f/></a>", FALSE,
+                      errorMsg, sizeof(errorMsg));
+    if (doc == NULL) {
+        (void) fprintf(stderr, "Failed to parse scope doc: %s\n", errorMsg);
+        exit(1);
+    }
+    child = doc->children;
+    if ((strcmp(doc->namespace->href, "d1") != 0) ||
+            (strcmp(child->namespace->href, "x2") != 0) ||
+            (strcmp(child->attributes->namespace->href, "x2") != 0) ||
+            (strcmp(child->children->namespace->href, "d2") != 0) ||
+            (strcmp(child->children->attributes->namespace->href,
+                    "x3") != 0) ||
+            (strcmp(child->lastChild->namespace->href, "x2") != 0) ||
+            (strcmp(child->next->namespace->href, "x1") != 0) ||
+            (strcmp(child->next->attributes->namespace->href, "x1") != 0) ||
+            (child->next->lastAttribute->namespace != NULL) ||
+            (strcmp(child->next->lastAttribute->name, "y:k") != 0) ||
+            (strcmp(doc->lastChild->namespace->href, "d1") != 0)) {
+        (void) fprintf(stderr, "Incorrect namespace scope resolution\n");
+        exit(1);
+    }
+    WXML_Destroy(doc);
+
+    (void) fprintf(stderr, "Namespace scope tests complete\n");
+
     /* Non-ascii numeric character references are encoded as UTF-8 */
     doc = WXML_Decode("<a>&#x472;&#x4E1D;&#x1F600;&#128512;&#65;</a>",
                       FALSE, errorMsg, sizeof(errorMsg));

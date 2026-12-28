@@ -8,6 +8,7 @@
 #include "xmlint.h"
 #include "encoding.h"
 #include "array.h"
+#include "hash.h"
 #include <ctype.h>
 #include <limits.h>
 
@@ -17,8 +18,8 @@
 int WXML_MaxParseDepth = 255;
 __thread int WXML_LocalMaxParseDepth = 0;
 
-/* Similar, search/definition of concurrent namespaces is an N^2 match */
-int WXML_MaxNamespaces = 1024;
+/* Similar, canonicalization of concurrent namespaces is an N^2 match */
+int WXML_MaxNamespaces = 64;
 
 /* These appear up front so the parser can use them... */
 
@@ -522,20 +523,54 @@ void WXMLLexerDestroy(WXMLLexer *lexer) {
     lexer->offset = 0;
 }
 
-/* Used in several places below */
-static WXMLNamespace *_assignNS(WXMLElement *elmnt, char *name,
-                                WXMLNamespace *dflt) {
+/* Parsing uses a bucket hash to reduce lookup/match attack posture */
+#define NS_HASH_SIZE 64
+
+/* Standard bucket hash algorithm to find prefix in given hashtable */
+static WXMLNamespace *_findNS(WXMLNamespace **nsHash, char *prefix) {
+    uint32_t hash = WXHash_StrHashFn(prefix);
+    WXMLNamespace *ns = nsHash[hash & (NS_HASH_SIZE - 1)];
+
+    while (ns != NULL) {
+        if ((ns->prefixHash == hash) &&
+                (strcmp(ns->prefix, prefix) == 0)) break;
+        ns = ns->nextHashEntry;
+    }
+
+    return ns;
+}
+
+/* Push a new namespace into the given hashtable */
+static void _pushNS(WXMLNamespace **nsHash, WXMLNamespace *ns) {
+    WXMLNamespace **bucket;
+
+    /* Classic bucket, but push in front for proper inner scoping */
+    ns->prefixHash = WXHash_StrHashFn(ns->prefix);
+    bucket = nsHash + (ns->prefixHash & (NS_HASH_SIZE - 1));
+    ns->nextHashEntry = *bucket;
+    *bucket = ns;
+}
+
+/* Purge all namespaces for the given (closing) element from the hash */
+static void _popNS(WXMLNamespace **nsHash, WXMLElement *elmnt) {
     WXMLNamespace *ns = elmnt->namespaceSet;
+
+    /* Note that hash is inserted in inner-first order */
+    while ((ns != NULL) && (ns->origin == elmnt)) {
+        nsHash[ns->prefixHash & (NS_HASH_SIZE - 1)] = ns->nextHashEntry;
+        ns = ns->next;
+    }
+}
+
+/* Used in several places below */
+static WXMLNamespace *_assignNS(WXMLNamespace **nsHash, char *name,
+                                WXMLNamespace *dflt) {
     char *colon = strchr(name, ':');
+    WXMLNamespace *ns;
 
     if (colon != NULL) {
         *colon = '\0';
-        while (ns != NULL) {
-            if (strcmp(ns->prefix, name) == 0) {
-                break;
-            }
-            ns = ns->next;
-        }
+        ns = _findNS(nsHash, name);
 
         if (ns == NULL) {
             /* In the interest of utility, ignore unmatched namespace */
@@ -573,8 +608,8 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                          char *errorMsg, int errorMsgLen) {
     ContentTracker trkBlock[16], trkInit = { 0, 0, 0 }, trkPop, *trk;
     int offset, depth = 0, maxDepth, nsCount = 0, fragLen, newLen;
+    WXMLNamespace *ns, *dfltNs, *nsHash[NS_HASH_SIZE];
     WXMLElement *retval = NULL, *current = NULL;
-    WXMLNamespace *ns, *dfltNs;
     WXMLAttribute *attr = NULL;
     unsigned int lineNo;
     WXMLTokenType type;
@@ -591,6 +626,7 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
 
     /* Prep for fragment tracking, most documents won't ever allocate */
     WXArray_InitLocal(&track, ContentTracker, trkBlock, 16);
+    (void) memset(nsHash, 0, sizeof(nsHash));
 
     /* Error on overlong documents, offsets would overflow */
     if (strnlen(content, INT_MAX) >= INT_MAX) {
@@ -738,6 +774,7 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                                                     lexer.lastToken.val, FALSE);
                         if (ns == NULL) goto memfail;
                         lexer.lastToken.val = NULL;
+                        _pushNS(nsHash, ns);
                     } else {
                         /* Create the attribute, empty shell ready for assign */
                         attr = WXML_AllocateAttribute(current,
@@ -791,20 +828,17 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
                         (type != WXMLTK_EMPTY_ELMNT_TAG_END)) break;
 
             /* Element definition is complete, process namespacing */
-            dfltNs = current->namespaceSet;
-            while (dfltNs != NULL) {
-                if (*(dfltNs->prefix) == '\0') break;
-                dfltNs = dfltNs->next;
-            }
-            current->namespace = _assignNS(current, current->name, dfltNs);
+            dfltNs = _findNS(nsHash, "");
+            current->namespace = _assignNS(nsHash, current->name, dfltNs);
             attr = current->attributes;
             while (attr != NULL) {
-                attr->namespace = _assignNS(current, attr->name, NULL);
+                attr->namespace = _assignNS(nsHash, attr->name, NULL);
                 attr = attr->next;
             }
 
             /* If the final token was empty close, then pop it */
             if (type == WXMLTK_EMPTY_ELMNT_TAG_END) {
+                _popNS(nsHash, current);
                 current = current->parent;
                 depth--;
                 (void) WXArray_Pop(&track, &trkPop);
@@ -886,6 +920,7 @@ WXMLElement *WXML_Decode(const char *content, int retainTextFragments,
             }
 
             /* After all that, it's pretty easy to close an element! */
+            _popNS(nsHash, current);
             current = current->parent;
             depth--;
             (void) WXArray_Pop(&track, &trkPop);

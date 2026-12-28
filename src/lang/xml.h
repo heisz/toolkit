@@ -29,8 +29,9 @@
 
 /* Structure representing namespace information */
 typedef struct WXMLNamespace {
-    /* Attribute and element namespace prefix */
+    /* Attribute and element namespace prefix, along with parsing hashcode */
     char *prefix;
+    uint32_t prefixHash;
 
     /* Where provided/defined, the URI associated to the namespace */
     char *href;
@@ -41,8 +42,9 @@ typedef struct WXMLNamespace {
     /* Next namespace in the element linked list, can point up tree */
     struct WXMLNamespace *next;
 
-    /* For internal use in rendering */
+    /* For internal use in rendering and bucket hash entry linkage */
     uint32_t rflags;
+    struct WXMLNamespace *nextHashEntry;
 } WXMLNamespace;
 
 /* Structure representing attributes of an element instance */
