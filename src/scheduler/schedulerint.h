@@ -90,9 +90,7 @@ typedef enum {
     /* In a blocking syscall, thread detached from processor */
     SFBR_SYSCALL,
     /* Finished execution, can be reused */
-    SFBR_DEAD,
-    /* Preempted, waiting to be rescheduled */
-    SFBR_PREEMPTED
+    SFBR_DEAD
 } GMPS_FiberStatus;
 
 typedef enum {

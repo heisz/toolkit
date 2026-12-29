@@ -14,6 +14,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <stdatomic.h>
+#include <openssl/bio.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
@@ -26,6 +28,10 @@ struct WXTLS_Context {
 /* Similar for connection, with error state information */
 struct WXTLS_Connection {
     SSL *ssl;
+
+    /* Underlying socket for the connection and EOF marker */
+    WXSocket socketHandle;
+    int hitEof;
 
     /* On fatal error, connection is no longer functional (per library) */
     int failed;
@@ -57,12 +63,85 @@ static void captureError(char *buf, int len, const char *what,
     ERR_clear_error();
 }
 
+/* Define a custom BIO using our socket methods for consistency */
+static int sockBioWrite(BIO *bio, const char *buf, int len) {
+    WXTLS_Connection *conn = (WXTLS_Connection *) BIO_get_data(bio);
+    ssize_t rc;
+
+    BIO_clear_retry_flags(bio);
+    rc = WXSocket_Send(conn->socketHandle, buf, len, 0);
+    if (rc > 0) return (int) rc;
+    if (rc == 0) BIO_set_retry_write(bio);
+
+    return -1;
+}
+static int sockBioRead(BIO *bio, char *buf, int len) {
+    WXTLS_Connection *conn = (WXTLS_Connection *) BIO_get_data(bio);
+    ssize_t rc;
+
+    BIO_clear_retry_flags(bio);
+    errno = 0;
+    rc = WXSocket_Recv(conn->socketHandle, buf, len, 0);
+    if (rc > 0) return (int) rc;
+    if (rc == 0) {
+        BIO_set_retry_read(bio);
+    } else if ((rc == WXNRC_DISCONNECT) && (errno == 0)) {
+        /* Connection closed, cleanly mark exit condition */
+        conn->hitEof = TRUE;
+        return 0;
+    }
+
+    return -1;
+}
+static long sockBioCtrl(BIO *bio, int cmd, long num, void *ptr) {
+    WXTLS_Connection *conn = (WXTLS_Connection *) BIO_get_data(bio);
+
+    /* Nothing is buffered, so flush always succeeds */
+    if (cmd == BIO_CTRL_FLUSH) return 1;
+    if (cmd == BIO_CTRL_EOF) return (conn->hitEof) ? 1 : 0;
+
+    /* All others are not supported */
+    return 0;
+}
+
+/* Only a single (common) method is required, created on first use */
+static _Atomic(BIO_METHOD *) sockBioMethod = NULL;
+static int initSockBioMethod() {
+    BIO_METHOD *method, *unset = NULL;
+    int type;
+
+    if (atomic_load(&sockBioMethod) != NULL) return TRUE;
+
+    type = BIO_get_new_index();
+    if (type < 0) return FALSE;
+    method = BIO_meth_new(type | BIO_TYPE_SOURCE_SINK, "WXSocket");
+    if (method == NULL) return FALSE;
+    if ((BIO_meth_set_write(method, sockBioWrite) != 1) ||
+            (BIO_meth_set_read(method, sockBioRead) != 1) ||
+            (BIO_meth_set_ctrl(method, sockBioCtrl) != 1)) {
+        BIO_meth_free(method);
+        return FALSE;
+    }
+
+    /* Can still have race condition, discard if another already defined */
+    if (!atomic_compare_exchange_strong(&sockBioMethod, &unset, method)) {
+        BIO_meth_free(method);
+    }
+
+    return TRUE;
+}
+
 /* Setup the base context information based on standard options */
 static SSL_CTX *createBaseContext(const SSL_METHOD *method, char *errMsg,
                                   int errMsgLen) {
     SSL_CTX *sslCtx;
 
     ERR_clear_error();
+    if (!initSockBioMethod()) {
+        captureError(errMsg, errMsgLen, "Unable to create TLS socket method",
+                     NULL);
+        return NULL;
+    }
     sslCtx = SSL_CTX_new(method);
     if (sslCtx == NULL) {
         captureError(errMsg, errMsgLen, "Unable to allocate TLS context",
@@ -214,9 +293,12 @@ void WXTLS_ReleaseContext(WXTLS_Context *ctx) {
 static WXTLS_Connection *createConnection(WXTLS_Context *ctx,
                                           WXSocket socketHandle) {
     WXTLS_Connection *conn;
+    BIO *bio;
 
     conn = (WXTLS_Connection *) WXMalloc(sizeof(WXTLS_Connection));
     if (conn == NULL) return NULL;
+    conn->socketHandle = socketHandle;
+    conn->hitEof = FALSE;
     conn->failed = FALSE;
     conn->errMsg[0] = '\0';
 
@@ -227,12 +309,20 @@ static WXTLS_Connection *createConnection(WXTLS_Context *ctx,
         WXFree(conn);
         return NULL;
     }
-    if (SSL_set_fd(conn->ssl, (int) socketHandle) != 1) {
+
+    /* Create an instance of our custom BIO for WXSocket send/recv */
+    bio = BIO_new(atomic_load(&sockBioMethod));
+    if (bio == NULL) {
         ERR_clear_error();
         SSL_free(conn->ssl);
         WXFree(conn);
         return NULL;
     }
+    BIO_set_data(bio, conn);
+    BIO_set_init(bio, 1);
+
+    /* Ownership of the BIO transfers to the SSL instance */
+    SSL_set_bio(conn->ssl, bio, bio);
 
     return conn;
 }

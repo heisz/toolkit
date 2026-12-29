@@ -1,7 +1,7 @@
 /*
  * Test interface for the networking elements.
  *
- * Copyright (C) 1997-2020 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 1997-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
@@ -13,8 +13,12 @@
 #include <sys/types.h>
 #ifndef WIN32
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <errno.h>
+#include <grp.h>
+#include <sys/un.h>
 #else
 #include <mstcpip.h>
 #endif
@@ -74,6 +78,126 @@ static int sslWriteEncoder(WXSocketStream *strm) {
     return WXNRC_SYS_ERROR;
 }
 
+#ifndef WIN32
+/* Open a server address, must fail with the indicated error */
+static void checkServerFail(const char *desc, const char *addr,
+                            const char *group, int expRc, int expErr) {
+    WXSocket hndl = 0;
+    int rc, errnum;
+
+    rc = WXSocket_OpenServer(addr, "0", group, NULL, &hndl);
+    errnum = WXSocket_GetLastErrNo();
+    if ((rc != expRc) || (hndl != INVALID_SOCKET_FD) ||
+            ((expErr != 0) && (errnum != expErr))) {
+        (void) fprintf(stderr, "Unexpected result for %s: %d (%s)\n",
+                       desc, rc, WXSocket_GetErrorStr(errnum));
+        exit(1);
+    }
+    (void) fprintf(stdout, "%s: %s\n", desc, WXSocket_GetErrorStr(errnum));
+}
+
+/* Exercise the generic server open, for Unix and TCP addresses */
+static void testOpenServer() {
+    char dir[64], path[128], addr[160], longAddr[256], origin[256], buf[8];
+    struct sockaddr_un sockAddr;
+    struct group *grp;
+    WXSocket svr, acc;
+    struct stat info;
+    int fd, shared;
+    FILE *fp;
+
+    (void) strcpy(dir, "/tmp/wxnetXXXXXX");
+    if (mkdtemp(dir) == NULL) {
+        (void) fprintf(stderr, "Failed to create socket directory\n");
+        exit(1);
+    }
+    (void) sprintf(path, "%s/test.sock", dir);
+    (void) sprintf(addr, "unix:%s", path);
+
+    /* Test the assorted failure conditions */
+    checkServerFail("Relative path", "unix:test.sock", NULL,
+                    WXNRC_DATA_ERROR, 0);
+    checkServerFail("Empty path", "unix:", NULL, WXNRC_DATA_ERROR, 0);
+    (void) memset(longAddr, 'x', sizeof(longAddr));
+    (void) memcpy(longAddr, "unix:/", 6);
+    longAddr[sizeof(longAddr) - 1] = '\0';
+    checkServerFail("Long path", longAddr, NULL, WXNRC_DATA_ERROR,
+                    ENAMETOOLONG);
+    checkServerFail("Bad group", addr, "not-a-group-eh", WXNRC_DATA_ERROR, 0);
+    checkServerFail("Missing directory", "unix:/not/a/dir/test.sock", NULL,
+                    WXNRC_SYS_ERROR, ENOENT);
+    fp = fopen(path, "w");
+    if (fp == NULL) {
+        (void) fprintf(stderr, "Failed to create regular file\n");
+        exit(1);
+    }
+    (void) fclose(fp);
+    checkServerFail("Regular file", addr, NULL, WXNRC_DATA_ERROR, ENOTSOCK);
+    if (unlink(path) != 0) {
+        (void) fprintf(stderr, "Regular file was not preserved\n");
+        exit(1);
+    }
+
+    /* Open a proper socket and verify chmod levels */
+    grp = getgrgid(getgid());
+    if ((WXSocket_OpenServer(addr, NULL, ((grp != NULL) ? grp->gr_name : NULL),
+                             &shared, &svr) != WXNRC_OK) || (shared)) {
+        (void) fprintf(stderr, "Failed to open Unix server: %s\n",
+                       WXSocket_GetErrorStr(WXSocket_GetLastErrNo()));
+        exit(1);
+    }
+    if ((stat(path, &info) != 0) || ((info.st_mode & 0777) != 0660) ||
+            (info.st_gid != getgid())) {
+        (void) fprintf(stderr, "Incorrect access on Unix socket\n");
+        exit(1);
+    }
+
+    /* Client connect to server and verify data exchange */
+    (void) memset(&sockAddr, 0, sizeof(sockAddr));
+    sockAddr.sun_family = AF_UNIX;
+    (void) strcpy(sockAddr.sun_path, path);
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if ((fd < 0) || (connect(fd, (struct sockaddr *) &sockAddr,
+                             sizeof(sockAddr)) != 0) ||
+            (WXSocket_Accept(svr, &acc, origin,
+                             sizeof(origin)) != WXNRC_OK) ||
+            (WXSocket_Send((WXSocket) fd, "eh?", 3, 0) != 3) ||
+            (WXSocket_Recv(acc, buf, sizeof(buf), 0) != 3) ||
+            (memcmp(buf, "eh?", 3) != 0)) {
+        (void) fprintf(stderr, "Failed to exchange data on Unix socket\n");
+        exit(1);
+    }
+    (void) fprintf(stdout, "Unix connection from '%s'\n", origin);
+    WXSocket_Close((WXSocket) fd);
+    WXSocket_Close(acc);
+    /* Leave the server socket open for overlap tests *
+
+    /* Reopen for same socket location would fail */
+    checkServerFail("Active listener", addr, NULL, WXNRC_SYS_ERROR,
+                    EADDRINUSE);
+
+    /* Close the socket (leave stale), new open should clean up/replace */
+    WXSocket_Close(svr);
+    if ((chmod(dir, 0770) != 0) ||
+            (WXSocket_OpenServer(addr, NULL, NULL, &shared,
+                                 &svr) != WXNRC_OK) || (!shared)) {
+        (void) fprintf(stderr, "Failed to reopen stale Unix server\n");
+        exit(1);
+    }
+    WXSocket_Close(svr);
+    (void) unlink(path);
+    (void) rmdir(dir);
+
+    /* For giggles, check the non-socket path (TCP) */
+    if ((WXSocket_OpenServer("127.0.0.1", "0", NULL, &shared,
+                             &svr) != WXNRC_OK) || (shared)) {
+        (void) fprintf(stderr, "Failed to open TCP server\n");
+        exit(1);
+    }
+    WXSocket_Close(svr);
+}
+#endif
+
 /**
  * Main testing entry point.  Just a bunch of manipulations of networking
  * bits, at Google's expense...
@@ -86,6 +210,11 @@ int main(int argc, char **argv) {
     WXSocket hndl;
 
     /* At some point, put the MTraq testcase identifiers in here */
+
+#ifndef WIN32
+    /* Local server tests first, no external dependencies */
+    testOpenServer();
+#endif
 
     /* Setup for the SSL support */
     sslCtx = SSL_CTX_new(TLS_method());

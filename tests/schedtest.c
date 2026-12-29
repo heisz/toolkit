@@ -1467,6 +1467,22 @@ static void testDescriptorChurn() {
     expectEq(atomic_load(&churnErrors), 0, "churn wait/read errors");
 }
 
+/* Test the SIGPIPE handling for arbitrary close capture */
+static void testClosedSend() {
+    int pair[2];
+
+    startTest("send to closed connection");
+
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+        testFail("could not create socket pair");
+        return;
+    }
+    WXSocket_Close(pair[1]);
+    expectEq(WXSocket_Send(pair[0], "x", 1, 0), WXNRC_DISCONNECT,
+             "closed send result");
+    WXSocket_Close(pair[0]);
+}
+
 /* Put the test sequence into a parallel fiber to exercise scheduler more */
 static void driverFiber(void *arg) {
     doneChannel = GMPS_ChannelCreate(512);
@@ -1501,6 +1517,7 @@ static void driverFiber(void *arg) {
     testDuplicateWait();
     testRegistrationFailure();
     testDescriptorChurn();
+    testClosedSend();
 
     (void) fprintf(stderr, "\n%d scenarios, %d failure(s)\n",
                    testCount, failCount);

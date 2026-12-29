@@ -306,7 +306,8 @@ ssize_t WXSocket_RecvFrom(WXSocket socketHandle, void *buf, size_t len,
 /**
  * Wrapping method to write to a TCP socket instance (wrapper around send()).
  * Automatically consumes interrupts (EINTR).  Calling this method with a
- * flagset of zero is equivalent to write().
+ * flagset of zero is equivalent to write(), except that (where possible)
+ * SIGPIPE is consumed and returns WXNRC_DISCONNECT.
  *
  * @param socketHandle The handle of the socket to write to.
  * @param buf Reference to block of memory to be written.

@@ -32,6 +32,11 @@
 #define sockErrNo errno
 #endif
 
+/* Backfill for platforms where SIGPIPE cannot be suppressed (MacOS) */
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
 /**
  * Used in various points in the networking code, globalize it.  Returns
  * a consistent millisecond timing amount (not necessarily epoch time) for
@@ -1232,7 +1237,8 @@ ssize_t WXSocket_RecvFrom(WXSocket socketHandle, void *buf, size_t len,
 /**
  * Wrapping method to write to a TCP socket instance (wrapper around send()).
  * Automatically consumes interrupts (EINTR).  Calling this method with a
- * flagset of zero is equivalent to write().
+ * flagset of zero is equivalent to write(), except that (where possible)
+ * SIGPIPE is consumed and returns WXNRC_DISCONNECT.
  *
  * @param socketHandle The handle of the socket to write to.
  * @param buf Reference to block of memory to be written.
@@ -1252,7 +1258,7 @@ ssize_t WXSocket_Send(WXSocket socketHandle, const void *buf, size_t len,
 #ifdef _WXWIN_BUILD
         rc = send((SOCKET) socketHandle, buf, len, flags);
 #else
-        rc = send((int) socketHandle, buf, len, flags);
+        rc = send((int) socketHandle, buf, len, flags | MSG_NOSIGNAL);
 #endif
         errorCode = sockErrNo;
     } while ((rc < 0) && (errorCode == EINTR));

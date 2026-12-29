@@ -197,7 +197,7 @@ int main(int argc, char **argv) {
     struct WXTLS_Connection *cl, *srv;
     WXSocket listenSock, clSock, srvSock;
     char errMsg[512], srvCert[256];
-    int clRc, srvRc, rc, idx;
+    int clRc, srvRc, rc, idx, loop;
     uint8_t buff[64];
     uint32_t port;
     size_t cnt;
@@ -319,6 +319,34 @@ int main(int argc, char **argv) {
     WXTLS_Close(srv);
     WXSocket_Close(clSock);
     WXSocket_Close(srvSock);
+
+    /* Check the arbitrary closure/SIGPIPE handling as a return code */
+    for (loop = 0; loop < 2; loop++) {
+        openPair(listenSock, port, &clSock, &srvSock);
+        cl = WXTLS_Connect(clCtx, clSock, "localhost");
+        srv = WXTLS_Accept(srvCtx, srvSock);
+        if ((cl == NULL) || (srv == NULL)) fail("Connection allocation", NULL);
+        handshakePair(cl, srv, &clRc, &srvRc);
+        if ((clRc != WXNRC_OK) || (srvRc != WXNRC_OK)) {
+            fail("Handshake for closed peer", NULL);
+        }
+        WXSocket_Close(srvSock);
+
+        /* First send must work, second (closed) must not crash */
+        for (idx = 0; idx < ((loop == 0) ? PACKET_COUNT : 1); idx++) {
+            rc = WXTLS_Send(cl, "x", 1, &cnt);
+            if ((rc != WXNRC_OK_WITH_DATA) && (!isPending(rc))) break;
+            (void) usleep(1000);
+        }
+        if ((loop == 0) && (rc != WXNRC_SYS_ERROR) &&
+                (rc != WXNRC_DISCONNECT)) {
+            fail("Send to closed peer did not fail", WXTLS_GetErrorStr(cl));
+        }
+        (void) fprintf(stderr, "Closed peer: %s\n", WXTLS_GetErrorStr(cl));
+        WXTLS_Close(cl);
+        WXTLS_Close(srv);
+        WXSocket_Close(clSock);
+    }
 
     WXTLS_ReleaseContext(badCtx);
     WXTLS_ReleaseContext(clCtx);
