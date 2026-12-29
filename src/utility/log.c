@@ -1,7 +1,7 @@
 /*
  * Basic implementation of a logging facility for server platforms.
  *
- * Copyright (C) 2001-2020 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 2001-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
@@ -115,10 +115,51 @@ void WXLog_GetFormattedTimestamp(char *timestamp) {
                    (int) (tmspec.tv_nsec / 1000000L));
 }
 
+/* Sanitize part one, replace control characters and count newlines */
+static int cleanMessage(char *msg) {
+    uint8_t *ptr = (uint8_t *) msg;
+    int cnt = 0;
+
+    while (*ptr != '\0') {
+        if (*ptr == '\n') {
+            cnt++;
+        } else if (((*ptr < 0x20) && (*ptr != '\t')) || (*ptr == 0x7F)) {
+            *ptr = '?';
+        } else if ((*ptr == 0xC2) && (ptr[1] >= 0x80) && (ptr[1] < 0xA0)) {
+            /* UTF-8 form of the C1 control characters */
+            *(ptr++) = '?';
+            *ptr = '?';
+        }
+        ptr++;
+    }
+
+    return cnt;
+}
+
+/* Generate an indented form of a multi-line message (allocated) */
+static char *indentMessage(const char *msg, int nlCnt) {
+    char *retval, *ptr;
+
+    retval = ptr = (char *) WXMalloc(strlen(msg) + ((size_t) nlCnt) * 4 + 1);
+    if (retval == NULL) return NULL;
+
+    while (*msg != '\0') {
+        *(ptr++) = *msg;
+        if (*(msg++) == '\n') {
+            (void) memcpy(ptr, "    ", 4);
+            ptr += 4;
+        }
+    }
+    *ptr = '\0';
+
+    return retval;
+}
+
 /**
  * Base-level logging method, wrapped by supporting definitions below.
- * Note that the file name is hijacked for the logging context string
- * (negative line number).
+ * Control characters in the message are replaced and the additional lines of
+ * multi-line messages are indented.  Note that the file name is hijacked for
+ * the logging context string (negative line number).
  *
  * @param fileName The name of the associated file for the logging origin,
  *                 as provided by the compiler macro.
@@ -132,11 +173,11 @@ void WXLog_GetFormattedTimestamp(char *timestamp) {
  */
 void _WXLog_VPrint(const char *fileName, const int lineNum, WXLogLevel level,
                    const char *format, va_list src) {
-    char *msgPtr, message[MESSAGE_SIZE], timestamp[128];
+    char *msgPtr, *msg, message[MESSAGE_SIZE], timestamp[128];
     size_t allocLen = 0;
+    int len, nlCnt;
     FILE *logFp;
     va_list ap;
-    int len;
 
     /* Capture pre-initialization conditions */
     if ((logFp = logFileHandles[level]) == NULL) {
@@ -157,7 +198,7 @@ void _WXLog_VPrint(const char *fileName, const int lineNum, WXLogLevel level,
 
         if (len < 0) {
             allocLen *= 2;
-        } else if (len > (int) allocLen) {
+        } else if (len >= (int) allocLen) {
             allocLen = len + 2;
         } else {
             break;
@@ -170,6 +211,21 @@ void _WXLog_VPrint(const char *fileName, const int lineNum, WXLogLevel level,
             (void) strcpy(msgPtr = message,
                           "Unable to allocate message formatting buffer");
             break;
+        }
+    }
+
+    /* Sanitize content, prevent log record injection/simulation */
+    nlCnt = cleanMessage(msgPtr);
+    if (nlCnt > 0) {
+        msg = indentMessage(msgPtr, nlCnt);
+        if (msg != NULL) {
+            if (msgPtr != message) WXFree(msgPtr);
+            msgPtr = msg;
+        } else {
+            /* Memfail, block out newlines instead */
+            for (msg = msgPtr; *msg != '\0'; msg++) {
+                if (*msg == '\n') *msg = '?';
+            }
         }
     }
 
@@ -250,8 +306,7 @@ void _WXLog_Binary(const char *fileName, const int lineNum, WXLogLevel level,
             len = strlen(charBuffer);
             (void) memcpy(str, charBuffer, len);
             str += len;
-            (void) strcpy(str, "\n    ");
-            str += 5;
+            *(str++) = '\n';
         }
 
         /* Dump the current byte */

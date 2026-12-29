@@ -1,7 +1,7 @@
 /*
  * Basic implementation of a logging facility for server platforms.
  *
- * Copyright (C) 2001-2020 J.M. Heisz.  All Rights Reserved.
+ * Copyright (C) 2001-2026 J.M. Heisz.  All Rights Reserved.
  * See the LICENSE file accompanying the distribution your rights to use
  * this software.
  */
@@ -35,6 +35,8 @@ void WXLog_GetFormattedTimestamp(char *timestamp);
 
 /**
  * Base-level logging method, wrapped by supporting definitions below.
+ * Control characters in the message are replaced and the additional lines of
+ * multi-line messages are indented.
  *
  * @param fileName The name of the associated file for the logging origin,
  *                 as provided by the compiler macro.
