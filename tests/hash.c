@@ -21,6 +21,7 @@ int main(int argc, char **argv) {
     WXHashTable hashTable, dupHashTable;
     WXDictionary dict, dupDict;
     int idx, idy, isSet[1024];
+    char churnKeys[100][32];
     uint32_t hashCode;
 
     /* Really fill a hashtable */
@@ -276,6 +277,75 @@ int main(int argc, char **argv) {
         if (WXHash_GetEntry(&hashTable, bigTable[idx], WXHash_StrHashFn,
                             WXHash_StrEqualsFn) != NULL) {
             (void) fprintf(stderr, "Found entry in emptied hashtable\n");
+            exit(1);
+        }
+    }
+    WXHash_Destroy(&hashTable);
+
+    /* Turnover with small number of active entries should not grow mask */
+    (void) WXHash_InitTable(&hashTable, -1);
+    for (idx = 0; idx < 100000; idx++) {
+        idy = idx % 100;
+        if ((idx >= 100) &&
+                (!WXHash_RemoveEntry(&hashTable, churnKeys[idy],
+                                     (void **) &origKey, NULL,
+                                     WXHash_StrHashFn, WXHash_StrEqualsFn) ||
+                 (origKey != churnKeys[idy]))) {
+            (void) fprintf(stderr, "Lost entry in table turnover\n");
+            exit(1);
+        }
+        (void) sprintf(churnKeys[idy], "churn-%d", idx);
+        if (!WXHash_InsertEntry(&hashTable, churnKeys[idy], churnKeys[idy],
+                                NULL, NULL, WXHash_StrHashFn,
+                                WXHash_StrEqualsFn)) {
+            (void) fprintf(stderr, "Turnover insert failure\n");
+            exit(1);
+        }
+    }
+    if ((hashTable.entryCount != 100) || (hashTable.tableMask > 1023)) {
+        (void) fprintf(stderr, "Bad table after turnover: %u in %u\n",
+                       hashTable.entryCount, hashTable.tableMask);
+        exit(1);
+    }
+
+    /* Fill and drain table, null activity should shrink table/mask */
+    for (idx = 0; idx < 1024; idx++) {
+        (void) WXHash_PutEntry(&hashTable, bigTable[idx], bigTable[idx],
+                               NULL, NULL, WXHash_StrHashFn,
+                               WXHash_StrEqualsFn);
+    }
+    if (hashTable.tableMask < 1124) {
+        (void) fprintf(stderr, "Table did not expand?\n");
+        exit(1);
+    }
+    for (idx = 0; idx < 1024; idx++) {
+        if (!WXHash_RemoveEntry(&hashTable, bigTable[idx], NULL, NULL,
+                                WXHash_StrHashFn, WXHash_StrEqualsFn)) {
+            (void) fprintf(stderr, "Lost entry in table expansion\n");
+            exit(1);
+        }
+    }
+    for (idx = 0; idx < 10000; idx++) {
+        (void) sprintf(bigKey, "shrink-%d", idx);
+        if ((!WXHash_InsertEntry(&hashTable, bigKey, bigKey, NULL, NULL,
+                                 WXHash_StrHashFn, WXHash_StrEqualsFn)) ||
+                (!WXHash_RemoveEntry(&hashTable, bigKey, NULL, NULL,
+                                     WXHash_StrHashFn, WXHash_StrEqualsFn))) {
+            (void) fprintf(stderr, "Failure in shrink turnover\n");
+            exit(1);
+        }
+    }
+    if ((hashTable.entryCount != 100) || (hashTable.tableMask > 1023)) {
+        (void) fprintf(stderr, "Table did not shrink: %u in %u\n",
+                       hashTable.entryCount, hashTable.tableMask);
+        exit(1);
+    }
+
+    /* Original set should still be there after all of this abuse */
+    for (idx = 0; idx < 100; idx++) {
+        if (WXHash_GetEntry(&hashTable, churnKeys[idx], WXHash_StrHashFn,
+                            WXHash_StrEqualsFn) != churnKeys[idx]) {
+            (void) fprintf(stderr, "Lost entry in table shrink\n");
             exit(1);
         }
     }

@@ -100,12 +100,12 @@ void WXHash_Empty(WXHashTable *table) {
 }
 
 /*
- * Internal routine to check table fill and expand if necessary.  Returns
+ * Internal routine to check table fill and rebuild if necessary.  Returns
  * TRUE or FALSE depending on allocation outcome.
  */
 static int checkTableOccupancy(WXHashTable *table) {
     struct WXHashEntry *newEntries, *entry = NULL;
-    uint32_t idx, index, jump, origMask;
+    uint32_t idx, index, jump, origMask, occupied = 0;
 
     /* First time caller on an empty allocated hashtable */
     if (table->entries == NULL) {
@@ -117,11 +117,21 @@ static int checkTableOccupancy(WXHashTable *table) {
 
     /* Check for less than optimal collision fill */
     if ((table->occupied + (table->occupied >> 1)) <= table->tableMask) {
-        /* No need for expansion this time */
+        /* No need for rebuild this time */
         return TRUE;
     }
     origMask = table->tableMask;
-    table->tableMask = (table->tableMask << 1) | 1;
+
+    /* Unlike previous, now compare active count and support compaction */
+    if (table->entryCount > (table->tableMask / 3)) {
+        table->tableMask = (table->tableMask << 1) | 1;
+    } else {
+        /* Possibly compact, full of residual markers */
+        while ((table->tableMask > 0x1F) &&
+                   (table->entryCount <= (table->tableMask >> 3))) {
+            table->tableMask = table->tableMask >> 1;
+        }
+    }
 
     /* Allocate and repopulate (flushes debris automatically) */
     newEntries = ENTRY_ALLOC(table->tableMask + 1);
@@ -129,7 +139,6 @@ static int checkTableOccupancy(WXHashTable *table) {
         table->tableMask = origMask;
         return FALSE;
     }
-    table->occupied = table->entryCount;
     for (idx = 0; idx <= origMask; idx++) {
          entry = &(table->entries[idx]);
          if ((entry->object != NULL) && (entry->object != ResidualMarker)) {
@@ -141,10 +150,12 @@ static int checkTableOccupancy(WXHashTable *table) {
                 } while (newEntries[index].object != NULL);
             }
             newEntries[index] = *entry;
+            occupied++;
         }
     }
     WXFree(table->entries);
     table->entries = newEntries;
+    table->occupied = occupied;
 
     return TRUE;
 }
@@ -431,14 +442,12 @@ int WXHash_GetFullEntry(WXHashTable *table, void *key,
 int WXHash_Duplicate(WXHashTable *dest, WXHashTable *source,
                      WXKeyDupFn keyDupFn) {
     struct WXHashEntry *srcEntry = NULL, *dstEntry = NULL;
-    uint32_t idx;
+    uint32_t idx, index, jump;
 
-    /* TODO - should this compact the hash? */
-
-    /* Duplicate the hash count information */
+    /* Counts accumulate as entries are copied */
     dest->tableMask = source->tableMask;
-    dest->entryCount = source->entryCount;
-    dest->occupied = source->occupied;
+    dest->entryCount = 0;
+    dest->occupied = 0;
 
     /* Pretty easy if duplicating empty */
     if (source->entries == NULL) {
@@ -446,15 +455,28 @@ int WXHash_Duplicate(WXHashTable *dest, WXHashTable *source,
         return TRUE;
     }
 
-    /* Duplicate the hash record information */
+    /* Compact if appropriate, same sizing as checkOccupancy */
+    while ((dest->tableMask > 0x1F) &&
+               (source->entryCount <= (dest->tableMask >> 3))) {
+        dest->tableMask = dest->tableMask >> 1;
+    }
+
+    /* Duplicate the hash record information, discarding residuals */
     dest->entries = ENTRY_ALLOC(dest->tableMask + 1);
     if (dest->entries == NULL) return FALSE;
     srcEntry = source->entries;
-    dstEntry = dest->entries;
-    for (idx = 0; idx <= dest->tableMask; idx++) {
-         if (srcEntry->object == ResidualMarker) {
-             dstEntry->object = ResidualMarker;
-         } else if (srcEntry->object != NULL) {
+    for (idx = 0; idx <= source->tableMask; idx++) {
+         if ((srcEntry->object != NULL) &&
+                 (srcEntry->object != ResidualMarker)) {
+             index = HASHSTART(dest, srcEntry->hashCode);
+             if (dest->entries[index].object != NULL) {
+                 jump = HASHJUMP(dest, srcEntry->hashCode);
+                 do {
+                     index = HASHNEXT(dest, index, jump);
+                 } while (dest->entries[index].object != NULL);
+             }
+             dstEntry = &(dest->entries[index]);
+
              if (keyDupFn != NULL) {
                  dstEntry->key = (*keyDupFn)(srcEntry->key);
              } else {
@@ -463,10 +485,11 @@ int WXHash_Duplicate(WXHashTable *dest, WXHashTable *source,
              if (dstEntry->key == NULL) return FALSE;
              dstEntry->object = srcEntry->object;
              dstEntry->hashCode = srcEntry->hashCode;
+             dest->entryCount++;
+             dest->occupied++;
          }
 
          srcEntry++;
-         dstEntry++;
     }
 
     return TRUE;
@@ -878,7 +901,10 @@ static int dictDupScanner(WXDictionary *dict, const char *key,
  *         be partially filled, if failure occurred during duplication.
  */
 int WXDict_Duplicate(WXDictionary *dest, WXDictionary *source) {
-    if (!WXDict_Init(dest, source->base.occupied,
+    uint32_t count = source->base.entryCount;
+
+    /* Size based on active only, preallocate to avoid resizing */
+    if (!WXDict_Init(dest, count + (count >> 1),
                      source->isCaseSensitive)) return FALSE;
     return WXDict_Scan(source, dictDupScanner, dest) ? FALSE : TRUE;
 }
