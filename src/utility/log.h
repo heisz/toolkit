@@ -26,6 +26,18 @@ typedef enum {
 void WXLog_Init(const char *appName, const char *logFileName);
 
 /**
+ * Reopen/close of the log file to support log rotation.  Safe to call
+ * with other threads actively logging, does nothing if logging is directed
+ * to the console.
+ *
+ * @param logFileName The name of the file to direct logging to, usually the
+ *                    same as the original filename.
+ * @return TRUE if successful, FALSE if the file could not be opened (see
+ *         errno), in which case logging continues to the prior file.
+ */
+int WXLog_Reopen(const char *logFileName);
+
+/**
  * Logging utility method to get a consistent timestamp for applications
  * using this logging framework.
  *

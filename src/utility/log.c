@@ -8,8 +8,11 @@
 #include "log.h"
 #include "thread.h"
 #include "mem.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <syslog.h>
+#include <unistd.h>
 
 /* Baseline non-allocated logging message size */
 #define MESSAGE_SIZE 1024
@@ -63,6 +66,42 @@ void WXLog_Init(const char *appName, const char *logFileName) {
     logFileHandles[WXLOG_ERROR] = logFileHandles[WXLOG_WARN] = stderr;
     logFileHandles[WXLOG_INFO] = logFileHandles[WXLOG_DEBUG] =
         logFileHandles[WXLOG_TRACE] = stdout;
+}
+
+/**
+ * Reopen/close of the log file to support log rotation.  Safe to call
+ * with other threads actively logging, does nothing if logging is directed
+ * to the console.
+ *
+ * @param logFileName The name of the file to direct logging to, usually the
+ *                    same as the original filename.
+ * @return TRUE if successful, FALSE if the file could not be opened (see
+ *         errno), in which case logging continues to the prior file.
+ */
+int WXLog_Reopen(const char *logFileName) {
+#ifndef _WXWIN_BUILD
+    FILE *fp = logFileHandles[WXLOG_ERROR];
+    int fd, rc, savedErrno;
+
+    if ((fp == NULL) || (fp == stderr)) return TRUE;
+
+    fd = open(logFileName, O_RDWR | O_APPEND | O_CREAT, 0666);
+    if (fd < 0) return FALSE;
+
+    /* Swap the file descriptor under the stream, writes may be in progress */
+    flockfile(fp);
+    (void) fflush(fp);
+    rc = dup2(fd, fileno(fp));
+    savedErrno = errno;
+    funlockfile(fp);
+    (void) close(fd);
+    errno = savedErrno;
+
+    return (rc >= 0) ? TRUE : FALSE;
+#else
+    /* No swap possible without the signals support ... */
+    return TRUE;
+#endif
 }
 
 /**
