@@ -289,7 +289,7 @@ static WXMLTokenType _allocTextToken(WXMLLexer *lexer, WXMLTokenType type,
                 *(dst++) = '"';
                 src += 5;
             } else if ((*src == '#') &&
-                           (isdigit((unsigned char) *(src + 1)) ||
+                           (isdigit((uint8_t) *(src + 1)) ||
                                                         (*(src + 1) == 'x'))) {
                 /* Hand decode numeric, avoid 'special' chars and overflow */
                 src++;
@@ -297,8 +297,8 @@ static WXMLTokenType _allocTextToken(WXMLLexer *lexer, WXMLTokenType type,
                 if (hex) src++;
                 ch = 0;
                 digits = 0;
-                while ((hex) ? isxdigit((unsigned char) *src) :
-                               isdigit((unsigned char) *src)) {
+                while ((hex) ? isxdigit((uint8_t) *src) :
+                               isdigit((uint8_t) *src)) {
                     /* Stop before overflow occurs */
                     if (ch <= 0x10FFFF) {
                         if (!hex) {
@@ -366,7 +366,8 @@ static WXMLTokenType _allocTextToken(WXMLLexer *lexer, WXMLTokenType type,
  * @return Token identifier for the retrieved token (lastToken contains data).
  */
 WXMLTokenType WXMLLexerNext(WXMLLexer *lexer, char *errorMsg, int errorMsgLen) {
-    char ch, *start, *ptr = (char *) (lexer->content + lexer->offset), *eptr;
+    char *start, *ptr = (char *) (lexer->content + lexer->offset), *eptr;
+    uint8_t ch;
 
     /* Flush prior content */
     lexer->lastToken.val = NULL;
@@ -376,7 +377,7 @@ WXMLTokenType WXMLLexerNext(WXMLLexer *lexer, char *errorMsg, int errorMsgLen) {
     while ((ch = *(ptr++)) != '\0') {
         /* Consume white space if in ignore context (element tag) */
         if (isspace(ch) && (lexer->ignoreWhitespace)) {
-            while (isspace(*ptr)) ptr++;
+            while (isspace((uint8_t) *ptr)) ptr++;
             _munch(lexer, start, ptr);
             start = ptr;
             continue;
@@ -453,8 +454,8 @@ WXMLTokenType WXMLLexerNext(WXMLLexer *lexer, char *errorMsg, int errorMsgLen) {
                 lexer->inElementTag = lexer->ignoreWhitespace = FALSE;
                 lexer->offset = ptr - lexer->content;
                 return (lexer->lastToken.type = WXMLTK_ELMNT_TAG_END);
-            } else if (xmlIdFlags[(int) ch] & WXML_ID_START) {
-                while (xmlIdFlags[(int) *ptr] & WXML_ID_CHAR) ptr++;
+            } else if (xmlIdFlags[ch] & WXML_ID_START) {
+                while (xmlIdFlags[(uint8_t) *ptr] & WXML_ID_CHAR) ptr++;
                 lexer->offset = ptr - lexer->content;
                 return _allocTextToken(lexer, WXMLTK_IDENTIFIER, start,
                                        ptr - start, FALSE, errorMsg,
@@ -1303,10 +1304,10 @@ static char *_encodeElement(WXBuffer *buffer, WXMLElement *elmnt,
         /* At this point, nested content is not identical, reformat it */
         if (elmnt->content != NULL) {
             start = elmnt->content;
-            while (isspace(*start)) start++;
+            while (isspace((uint8_t) *start)) start++;
             if (*start != '\0') {
                 end = start + strlen(start) - 1;
-                while (isspace(*end)) end--;
+                while (isspace((uint8_t) *end)) end--;
                 if (WXBuffer_Append(buffer, "\n", 1, TRUE) == NULL) return NULL;
                 if (WXIndent(buffer, (indent + 1) * 4) == NULL) return NULL;
                 if (WXML_EscapeContent(buffer, start, end - start + 1,

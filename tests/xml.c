@@ -143,7 +143,7 @@ static void testDepth(char *open, char *leaf, char *close, int cnt,
  * Main testing entry point.  Lots of parsing is about to follow...
  */
 int main(int argc, char **argv) {
-    char errorMsg[1024], *big, *ptr;
+    char errorMsg[1024], nameDoc[32], nameExp[8], *big, *ptr;
     WXMLElement *doc, *child;
     WXMLAttribute *attr;
     WXMLTokenType type;
@@ -316,6 +316,27 @@ int main(int argc, char **argv) {
     WXML_Destroy(doc);
 
     (void) fprintf(stderr, "Namespace scope tests complete\n");
+
+    /* Upper (non-ascii) bytes are all valid in element/attribute names */
+    for (idx = 0x80; idx <= 0xFF; idx++) {
+        (void) sprintf(nameDoc, "<%cn%c %cn%c='v'/>", idx, idx, idx, idx);
+        (void) sprintf(nameExp, "%cn%c", idx, idx);
+        doc = WXML_Decode(nameDoc, FALSE, errorMsg, sizeof(errorMsg));
+        if (doc == NULL) {
+            (void) fprintf(stderr, "Failed to parse name with 0x%02X: %s\n",
+                           idx, errorMsg);
+            exit(1);
+        }
+        if ((strcmp(doc->name, nameExp) != 0) || (doc->attributes == NULL) ||
+                (strcmp(doc->attributes->name, nameExp) != 0) ||
+                (strcmp(doc->attributes->value, "v") != 0)) {
+            (void) fprintf(stderr, "Incorrect name with 0x%02X\n", idx);
+            exit(1);
+        }
+        WXML_Destroy(doc);
+    }
+
+    (void) fprintf(stderr, "Non-ascii name tests complete\n");
 
     /* Non-ascii numeric character references are encoded as UTF-8 */
     doc = WXML_Decode("<a>&#x472;&#x4E1D;&#x1F600;&#128512;&#65;</a>",
