@@ -18,8 +18,9 @@
  */
 typedef struct WXHashTable {
     /**
-     * The number of available slots in the entries table and the number
-     * that are occupied.
+     * The number of active entries in the table (live count) and the
+     * number of slots that are occupied, which includes the residual
+     * markers of removed entries until the next rebuild.
      */
     uint32_t entryCount, occupied;
 
@@ -31,7 +32,7 @@ typedef struct WXHashTable {
     /**
      * Allocated block of hashtable entries.  Note that this hashtable
      * implementation uses a collision alorithm against a single allocation
-     * block.  Size of this block is stored in the entryCount.
+     * block.  Size of this block is tableMask + 1.
      */
     struct WXHashEntry *entries;
 } WXHashTable;
