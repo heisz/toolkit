@@ -157,17 +157,45 @@ void WXLog_GetFormattedTimestamp(char *timestamp) {
 /* Sanitize part one, replace control characters and count newlines */
 static int cleanMessage(char *msg) {
     uint8_t *ptr = (uint8_t *) msg;
-    int cnt = 0;
+    int idx, seq, valid, cnt = 0;
 
     while (*ptr != '\0') {
         if (*ptr == '\n') {
             cnt++;
         } else if (((*ptr < 0x20) && (*ptr != '\t')) || (*ptr == 0x7F)) {
             *ptr = '?';
-        } else if ((*ptr == 0xC2) && (ptr[1] >= 0x80) && (ptr[1] < 0xA0)) {
-            /* UTF-8 form of the C1 control characters */
-            *(ptr++) = '?';
-            *ptr = '?';
+        } else if (*ptr >= 0x80) {
+            /* Only well-formed UTF-8 passes, raw 8-bit (C1) bytes do not */
+            if ((*ptr >= 0xC2) && (*ptr <= 0xDF)) {
+                seq = 2;
+            } else if ((*ptr >= 0xE0) && (*ptr <= 0xEF)) {
+                seq = 3;
+            } else if ((*ptr >= 0xF0) && (*ptr <= 0xF4)) {
+                seq = 4;
+            } else {
+                seq = 0;
+            }
+
+            /* Note that the terminator is never a continuation byte */
+            valid = (seq != 0);
+            for (idx = 1; (valid) && (idx < seq); idx++) {
+                if ((ptr[idx] & 0xC0) != 0x80) valid = FALSE;
+            }
+
+            /* Encoded C1 (U+0080-U+009F), overlong, surrogate or too large */
+            if ((valid) &&
+                    (((*ptr == 0xC2) && (ptr[1] < 0xA0)) ||
+                     ((*ptr == 0xE0) && (ptr[1] < 0xA0)) ||
+                     ((*ptr == 0xED) && (ptr[1] > 0x9F)) ||
+                     ((*ptr == 0xF0) && (ptr[1] < 0x90)) ||
+                     ((*ptr == 0xF4) && (ptr[1] > 0x8F)))) valid = FALSE;
+
+            /* Replace just the lead, trailing bytes are rechecked as such */
+            if (!valid) {
+                *ptr = '?';
+            } else {
+                ptr += seq - 1;
+            }
         }
         ptr++;
     }
